@@ -11,14 +11,6 @@ import { timezone } from './env'
  * rewrite TOKEN_ENC_KEY, which is what decrypts everything else here.
  */
 export const MANAGED_KEYS = [
-  'LLM_ORDER',
-  'GEMINI_API_KEY',
-  'GEMINI_MODEL',
-  'OPENROUTER_API_KEY',
-  'OPENROUTER_MODEL',
-  'LLM_BASE_URL',
-  'LLM_API_KEY',
-  'LLM_MODEL',
   'TAVILY_API_KEY',
   'OPENWEATHER_API_KEY',
   'POCKETSMITH_DEVELOPER_KEY',
@@ -27,13 +19,8 @@ export const MANAGED_KEYS = [
   'JIRA_EMAIL',
   'JIRA_API_TOKEN',
   'JIRA_PROJECT_KEY',
-  'QSTASH_CURRENT_SIGNING_KEY',
-  'QSTASH_NEXT_SIGNING_KEY',
-  'TICK_SECRET',
   'TIMEZONE',
-  'LANGUAGE',
   'UNITS',
-  'ASSISTANT_NAME',
 ] as const
 
 export type ManagedKey = (typeof MANAGED_KEYS)[number]
@@ -44,17 +31,11 @@ export type ManagedKey = (typeof MANAGED_KEYS)[number]
  * board code like HTL, and a name-matching rule hid it behind dots.
  */
 const CREDENTIALS = new Set<string>([
-  'GEMINI_API_KEY',
-  'OPENROUTER_API_KEY',
-  'LLM_API_KEY',
   'TAVILY_API_KEY',
   'OPENWEATHER_API_KEY',
   'POCKETSMITH_DEVELOPER_KEY',
   'NOTION_TOKEN',
   'JIRA_API_TOKEN',
-  'QSTASH_CURRENT_SIGNING_KEY',
-  'QSTASH_NEXT_SIGNING_KEY',
-  'TICK_SECRET',
 ])
 
 export function isManaged(key: string): key is ManagedKey {
@@ -74,12 +55,10 @@ export const FROM_ENVIRONMENT = 'environment'
 /** What the store holds for one key, decrypted: the value and who last wrote it. */
 type StoredValue = { value: string; updatedAt: Date; updatedBy: string | null }
 
-/** What one read of the store found, and whether the read itself worked. */
-type Store = { values: Map<ManagedKey, StoredValue>; ok: boolean }
+/** What one read of the store found. */
+type Store = { values: Map<ManagedKey, StoredValue> }
 
 let reading: Promise<Store> | null = null
-/** Whether this instance has ever read the store without the read failing. */
-let everRead = false
 
 /** Put a value where the rest of the code reads it. An empty value is an unset key. */
 function apply(key: string, value: string): void {
@@ -118,11 +97,8 @@ function readStore(): Promise<Store> {
 
 async function load(): Promise<Store> {
   const out = new Map<ManagedKey, StoredValue>()
-  let ok = false
   try {
     const stored = new Map((await db().select().from(secrets)).map((r) => [r.key, r]))
-    ok = true
-    everRead = true
     for (const key of MANAGED_KEYS) {
       const row = stored.get(key)
       if (row) {
@@ -145,7 +121,7 @@ async function load(): Promise<Store> {
     // down; whatever the deployment's env vars say still applies.
     console.error('[settings] could not read the settings store, using the environment:', err)
   }
-  return { values: out, ok }
+  return { values: out }
 }
 
 /**
@@ -172,47 +148,9 @@ async function seed(key: ManagedKey, value: string): Promise<StoredValue> {
   return { value: plain, updatedAt: row.updatedAt, updatedBy: row.updatedBy }
 }
 
-/** When this instance last read the store for a caller it was about to turn away. */
-let recheckedAt = -Infinity
-const RECHECK_MS = 60 * 60_000
-
-/**
- * For a route that checks its caller's credential against what this instance
- * already holds, before anything touches the database: a caller that fails
- * the check gets one fresh read of the store, in case the credential changed
- * on another instance, but no more than one an hour. Each read wakes the
- * database for five minutes. A read for every refusal let anyone who knew the
- * host keep it awake around the clock by posting junk every few minutes,
- * which runs out the month's compute hours (see the README's QStash note),
- * and Neon then suspends the whole deployment. Returns whether it read.
- *
- * The hour starts only after a read of its own that worked, on an instance
- * that had read the store before. A caller arriving while a read is under
- * way shares it rather than being refused: deliveries that reach a fresh
- * instance together were otherwise turned away, all but the first, while the
- * first was still reading. An instance that has never read the store holds
- * nothing yet, so its first delivery has to come this way and must not use
- * up the hour. A read that failed changed nothing, so it does not count either, or a
- * database that was down left the instance refusing every delivery for an
- * hour after it was back.
- */
-export async function recheckSecrets(): Promise<boolean> {
-  if (reading) {
-    await reading
-    return true
-  }
-  if (everRead && Date.now() - recheckedAt < RECHECK_MS) return false
-  const first = !everRead
-  const { ok } = await readStore()
-  if (ok && !first) recheckedAt = Date.now()
-  return true
-}
-
-/** Test seam: forget a read in flight, whether the store was ever read, and when it was last read for a refusal. */
+/** Test seam: forget a read in flight. */
 export function resetHydration(): void {
   reading = null
-  everRead = false
-  recheckedAt = -Infinity
 }
 
 export async function setSecret(key: ManagedKey, value: string, updatedBy: string): Promise<void> {
@@ -234,16 +172,6 @@ export async function clearSecret(key: ManagedKey, updatedBy: string): Promise<v
 }
 
 /**
- * One setting as the store holds it, for the CLI scripts: a key set up at
- * /setup lives nowhere else. Nothing is seeded or applied, so running a script
- * never imports its .env.local into the deployment's store. Null when unset.
- */
-export async function readSecret(key: ManagedKey): Promise<string | null> {
-  const [row] = await db().select().from(secrets).where(eq(secrets.key, key))
-  return row ? (await decrypt(row.value)) || null : null
-}
-
-/**
  * How the dashboard presents each setting: what to call it in plain words,
  * which service it belongs to, and where to go to get one. Keyed by env var
  * because that is what the deployment actually reads.
@@ -261,26 +189,6 @@ export const SETTING_META: Record<
     options?: readonly string[]
   }
 > = {
-  LLM_ORDER: { group: 'Google Gemini', label: 'Provider order', help: 'Which provider answers first, then who covers for it.' },
-  GEMINI_API_KEY: {
-    group: 'Google Gemini', label: 'API key',
-    link: { href: 'https://aistudio.google.com/apikey', text: 'Google AI Studio' },
-  },
-  GEMINI_MODEL: { group: 'Google Gemini', label: 'Models', help: 'Tried top to bottom.' },
-  OPENROUTER_API_KEY: {
-    group: 'OpenRouter', label: 'API key',
-    link: { href: 'https://openrouter.ai/keys', text: 'openrouter.ai/keys' },
-  },
-  OPENROUTER_MODEL: {
-    group: 'OpenRouter', label: 'Models',
-    help: 'Put :free models first. A paid slot answers only once every model above it has been skipped: an error, a rate limit (free models get 50 requests a day until you buy any credit), a reply that takes over 60 seconds, or no reply at all. System shows who actually answered.',
-  },
-  LLM_BASE_URL: {
-    group: 'Self-hosted LLM', label: 'Endpoint',
-    help: 'Any OpenAI-compatible server you run yourself: Ollama, vLLM, LM Studio, llama.cpp. Nothing leaves the house when this one answers.',
-  },
-  LLM_API_KEY: { group: 'Self-hosted LLM', label: 'API key', help: 'Leave empty if your server does not check one.' },
-  LLM_MODEL: { group: 'Self-hosted LLM', label: 'Models', help: 'Must support tool calling.' },
   TAVILY_API_KEY: {
     group: 'Web search', label: 'Tavily key',
     link: { href: 'https://app.tavily.com', text: 'app.tavily.com' },
@@ -308,65 +216,26 @@ export const SETTING_META: Record<
     link: { href: 'https://id.atlassian.com/manage-profile/security/api-tokens', text: 'Atlassian API tokens' },
   },
   JIRA_PROJECT_KEY: { group: 'Tasks', label: 'Board', help: 'Where new tasks go, e.g. HTL.' },
-  QSTASH_CURRENT_SIGNING_KEY: {
-    group: 'Scheduler', label: 'QStash current signing key',
-    help: 'Proves a tick really came from QStash.',
-    link: { href: 'https://console.upstash.com/qstash', text: 'the Upstash console' },
-  },
-  QSTASH_NEXT_SIGNING_KEY: {
-    group: 'Scheduler', label: 'QStash next signing key',
-    help: 'The second key in the console; QStash rotates onto it.',
-  },
-  TICK_SECRET: {
-    group: 'Scheduler', label: 'Manual tick secret',
-    help: 'Optional: lets you POST /api/tick by hand with an x-tick-secret header.',
-  },
   TIMEZONE: {
     group: 'Behaviour', label: 'Household timezone',
-    help: 'Where the house is, not where you are reading this. Reminders and calendar entries mean this time wherever anyone happens to be.',
-  },
-  LANGUAGE: {
-    group: 'Behaviour', label: 'Language',
-    help: 'The language and spelling scheduled reports are written in.',
-    options: [
-      'Australian English', 'British English', 'American English',
-      'German', 'French', 'Spanish', 'Italian', 'Portuguese', 'Dutch',
-      'Japanese', 'Korean', 'Chinese', 'Vietnamese', 'Hindi',
-    ],
+    help: 'Where the house is, not where you are reading this. Calendar entries mean this time wherever anyone happens to be.',
   },
   UNITS: {
     group: 'Behaviour', label: 'Units',
     help: 'Metric or imperial, for weather, distances and recipes.',
     options: ['metric', 'imperial'],
   },
-  ASSISTANT_NAME: {
-    group: 'Behaviour', label: 'Name',
-    help: 'What Hearth calls itself in the reports its scheduled jobs write. Empty means Hearth.',
-  },
 }
 
 export const SETTING_GROUPS = [
-  'Google Gemini',
-  'OpenRouter',
-  'Self-hosted LLM',
   'Money',
   'Tasks',
   'Notes',
   'Web search',
   'Weather',
-  'Scheduler',
   'Behaviour',
 ] as const
 
-/** A word about the group as a whole, shown once above its settings. */
-export const GROUP_NOTES: Partial<Record<(typeof SETTING_GROUPS)[number], string>> = {
-  Scheduler:
-    'QStash calls /api/tick on a schedule to run reminders and scheduled jobs; these keys prove a call really came from it. Hourly is plenty: every call wakes the Neon database for five minutes, and a five-minute schedule never lets it sleep. A change applies straight away, no redeploy.',
-  OpenRouter:
-    'Whether a provider may train on your prompts is an account setting at openrouter.ai/settings/privacy, not a property of the model. With training off, OpenRouter only routes to providers that do not train, so a free model that answers has not trained on you, and one that cannot be reached is being refused rather than quietly used. Test below to see which is which.',
-  'Self-hosted LLM':
-    'The only tier where nothing leaves the house. Point this at a server you run and put it first, and the rest become the fallback.',
-}
 
 export type SettingView = {
   key: string

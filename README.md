@@ -2,40 +2,45 @@
 
 [![CI](https://github.com/logan-han/hearth/actions/workflows/ci.yml/badge.svg)](https://github.com/logan-han/hearth/actions/workflows/ci.yml)
 [![codecov](https://codecov.io/gh/logan-han/hearth/branch/main/graph/badge.svg?token=xtB7uJCjn8)](https://codecov.io/gh/logan-han/hearth)
-[![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Flogan-han%2Fhearth&project-name=hearth&repository-name=hearth&env=TOKEN_ENC_KEY%2CADMIN_EMAILS%2CGOOGLE_CLIENT_ID%2CGOOGLE_CLIENT_SECRET&envDescription=TOKEN_ENC_KEY%3A%20any%2064%20hex%20chars%20%28openssl%20rand%20-hex%2032%29%2C%20encrypts%20stored%20keys%20and%20signs%20sessions.%20ADMIN_EMAILS%3A%20your%20email%2C%20for%20dashboard%20sign-in.%20The%20Google%20OAuth%20client%20powers%20the%20sign-in%20screen.&envLink=https%3A%2F%2Fgithub.com%2Flogan-han%2Fhearth%23setup&stores=%5B%7B%22type%22%3A%22integration%22%2C%22integrationSlug%22%3A%22neon%22%2C%22productSlug%22%3A%22neon%22%2C%22protocol%22%3A%22storage%22%7D%5D)
+[![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Flogan-han%2Fhearth&project-name=hearth&repository-name=hearth&env=TOKEN_ENC_KEY%2CCRON_SECRET%2CADMIN_EMAILS%2CGOOGLE_CLIENT_ID%2CGOOGLE_CLIENT_SECRET&envDescription=TOKEN_ENC_KEY%3A%20any%2064%20hex%20chars%20%28openssl%20rand%20-hex%2032%29%2C%20encrypts%20stored%20keys%20and%20signs%20sessions.%20CRON_SECRET%3A%20another%20such%20string%2C%20for%20the%20daily%20tidy-up.%20ADMIN_EMAILS%3A%20your%20email%2C%20for%20dashboard%20sign-in.%20The%20Google%20OAuth%20client%20powers%20the%20sign-in%20screen.&envLink=https%3A%2F%2Fgithub.com%2Flogan-han%2Fhearth%23setup&stores=%5B%7B%22type%22%3A%22integration%22%2C%22integrationSlug%22%3A%22neon%22%2C%22productSlug%22%3A%22neon%22%2C%22protocol%22%3A%22storage%22%7D%5D)
 
 A self-hosted family assistant you reach through [MCP](https://modelcontextprotocol.io):
 Claude Code, Claude Desktop, claude.ai's connectors or any other MCP client. It keeps a
 shared family calendar everyone can subscribe to, shared lists, the facts the household
-keeps, goals, helpers and routines; it reads and writes each member's own calendar
-(Google and Microsoft), the household's money feed (PocketSmith), Notion and the family
-board (Jira); and it runs jobs on a schedule, keeping what each one finds for the
-member who set it up. Every change is kept on a record, so nobody has to take its word for it.
+keeps, goals and routines; it reads and writes each member's own calendar (Google and
+Microsoft), the household's money feed (PocketSmith), Notion and the family board (Jira).
+Every change is kept on a record, so nobody has to take its word for it.
 
 Your MCP client is the brain. Hearth is the household behind it: the tools, the data, the
-safety rules and a web dashboard.
+safety rules and a web dashboard. It has no model of its own.
 
-Built to run on free tiers (Vercel Hobby, Neon Postgres, Upstash QStash, Tavily). A model of
-its own is optional, needed only for the jobs that run while nobody is asking.
+Built to run on free tiers (Vercel Hobby, Neon Postgres, Tavily).
 
 > **Telegram was removed on 20 November 2026.** Hearth used to live in a group chat. It is
 > now MCP-only: there is no bot, no chat and nothing posted anywhere. The morning brief and
 > the money snapshot are reads a client asks for, scheduled jobs leave reports, and MCP keys
 > are made on the web.
 
+> **Scheduled jobs were removed on 1 December 2026.** With nothing posted anywhere, a job's
+> report waited until someone asked, when their client could as well do the job itself.
+> Reminders, watches, goal check-ins, helpers and their reports went, and with them QStash,
+> Langfuse and Hearth's own model chain: `create_automation`, `hand_off`, `list_reports` and
+> the rest are gone. A daily Vercel cron calls `/api/tidy` in place of the hourly
+> `/api/tick`: an existing deployment sets `CRON_SECRET` before it redeploys (see
+> [Services](#3-services)), deletes its QStash schedule, and can revoke its Gemini,
+> OpenRouter and Langfuse keys.
+
 - [How it fits together](#how-it-fits-together)
 - [Layout](#layout)
-- [Setup](#setup): [Google Cloud](#1-google-cloud) · [Azure Entra](#2-azure-entra) · [Services](#3-services) · [Model chain](#model-chain) · [Deploy](#4-deploy)
+- [Setup](#setup): [Google Cloud](#1-google-cloud) · [Azure Entra](#2-azure-entra) · [Services](#3-services) · [Deploy](#4-deploy)
 - [Connecting a client](#connecting-a-client)
 - [The morning brief and the money snapshot](#the-morning-brief-and-the-money-snapshot)
 - [Proposing dates for the family calendar](#proposing-dates-for-the-family-calendar)
-- [Jobs on a schedule, and their reports](#jobs-on-a-schedule-and-their-reports)
 - [What it remembers](#what-it-remembers)
-- [Goals](#goals) · [Helpers](#helpers) · [Routines](#routines)
+- [Goals](#goals) · [Routines](#routines)
 - [Shared lists](#shared-lists) · [Recipes](#recipes) · [Money](#money) · [Finding a time](#finding-a-time) · [Notion](#notion) · [Jira](#jira)
 - [What it changed](#what-it-changed)
 - [The web dashboard](#the-web-dashboard)
-- [Observability](#observability)
 - [Safety properties](#safety-properties)
 - [Development](#development) · [Licence](#licence)
 
@@ -48,7 +53,7 @@ MCP client ──key or OAuth──> /api/mcp ──> tools ──> Google Calen
                                 └──> family calendar, lists, facts, goals, proposals (Neon)
 
 Browser ──Google/Microsoft sign-in──> dashboard: Home, Connect, System, Settings, /setup
-QStash ──hourly──> /api/tick ──due jobs──> model chain ──checks──> reports (Neon)
+Vercel Cron ──daily──> /api/tidy ──prunes──> activity, used OAuth codes, stale proposals (Neon)
 Google/Outlook/Apple Calendar ──subscribe──> /api/calendar/{token}/family.ics
 ```
 
@@ -56,17 +61,10 @@ Google/Outlook/Apple Calendar ──subscribe──> /api/calendar/{token}/famil
 remembered between calls, and an idle endpoint costs nothing. The key is the member: every
 call runs as whoever holds it, against their calendar, their name on what it writes.
 
-The hourly tick runs the jobs members have scheduled (reminders, watches, goal check-ins,
-jobs handed to helpers) through Hearth's own model chain. What a job writes passes two
-checks in fresh contexts before it is kept: each checkable claim is tested against the
-evidence by a call that never sees the draft, and what fails is cut with the rest left as
-written; then a decision says keep or hold back, judging only whether the draft is true to
-its evidence. A draft held back is kept too, marked as held, with why. Reports wait for the
-member's client (`hearth_context`, `list_reports`) and Home.
-
-The tick keeps one clock from its start: it starts a job only while a whole run and the
-checks on its draft still fit in its first 280 s, so the rest stay due, first in line at
-the next tick, rather than claimed and then stopped halfway through.
+Once a day Vercel Cron calls `/api/tidy`, which keeps each member's record of changes to
+ninety days, forgets used OAuth codes, and marks a proposal whose occasion has passed, or
+whose event reached the calendar another way, as settled. It is the only thing Hearth runs
+on its own; everything else happens because a member asked.
 
 ## Layout
 
@@ -79,26 +77,22 @@ the next tick, rather than claimed and then stopped halfway through.
 | `app/api/oauth/{register,authorize,token}/` | Dynamic registration, the approval page, the token endpoint |
 | `app/.well-known/` | Protected-resource and authorisation-server metadata |
 | `app/api/oauth/{google,microsoft}/` | Dashboard sign-in and account linking, start and callback |
-| `app/api/tick/route.ts` | QStash-signed scheduler: runs due jobs, keeps their reports, tidies up |
+| `app/api/tidy/route.ts` | The daily tidy-up, behind `CRON_SECRET` |
+| `vercel.json` | The cron that calls `/api/tidy` once a day |
 | `app/api/calendar/[token]/` | Token-protected ICS feed |
 | `app/api/family/route.ts` | Home's and Connect's buttons |
-| `app/page.tsx` | Sign-in, or Home: waiting on a yes, reports, calendar, goals, reminders, lists, facts, helpers, what changed, MCP keys |
+| `app/page.tsx` | Sign-in, or Home: waiting on a yes, calendar, goals, lists, facts, what changed, MCP keys |
 | `app/connect/` | Link, unlink or make read-only your Google or Microsoft account; the ICS URL |
-| `app/setup/` | Admin: first-run guide: family, model, timezone |
-| `app/system/` | Admin: model chain health, changes, keys, every reminder |
-| `app/settings/` | Admin: family, sign-out everywhere, model order, keys and behaviour |
+| `app/setup/` | Admin: first-run guide: family, timezone |
+| `app/system/` | Admin: the household in numbers, changes, keys |
+| `app/settings/` | Admin: family, sign-out everywhere, keys and behaviour |
 | `lib/settings.ts` | Encrypted, DB-backed settings for a fixed allowlist of keys, seeded once from the environment |
 | `lib/auth/session.ts` | Dashboard sign-in, and who counts as an admin |
-| `lib/agent.ts` | A scheduled run, and the checks on what it writes |
 | `lib/brief.ts` | The morning brief and the money snapshot, gathered in code |
-| `lib/model.ts` | Tiered model chain: local, OpenRouter, Gemini |
-| `lib/tools/` | search, calendar, family calendar, proposals, lists, money, notion, jira, memory, automations and reports, goals, helpers, routines, activity, brief |
+| `lib/tools/` | search, calendar, family calendar, proposals, lists, money, notion, jira, memory, goals, routines, activity, brief |
 | `lib/activity.ts` | Each member's record of every change made in their name, one readable line each |
-| `lib/helpers.ts` | Named helpers: the ready-made ones and their roles |
 | `lib/free-time.ts` | Free time worked out from busy time, for `find_free_time` |
 | `lib/recurring.ts` | Subscriptions and regular bills found in the bank feed |
-| `lib/model-events.ts` | One row per model call, folded into the chain health on System |
-| `scripts/probe-model.ts` | `npm run probe`: a real tool call against a candidate model before it joins the chain |
 | `lib/providers/` | Google Calendar (through Google's MCP server) and Microsoft Graph behind one interface, and the other services |
 | `lib/db/` | Drizzle schema and queries |
 | `lib/crypto.ts` | AES-256-GCM for refresh tokens at rest, signing keys, MCP key tags |
@@ -106,17 +100,16 @@ the next tick, rather than claimed and then stopped halfway through.
 ## Setup
 
 **One click**: the Deploy button above clones this repo into your own GitHub,
-provisions a Neon Postgres through the Vercel Marketplace, asks for the four
+provisions a Neon Postgres through the Vercel Marketplace, asks for the five
 bootstrap values, and deploys; migrations run inside the build, so there is
 nothing to run by hand. Sign in and **/setup** walks you through the rest.
 The Google OAuth client is the one real errand: create it (section 1) and add
 your deployment's callback URL once you know the domain.
 
 Only that bootstrap has to live in env vars: the database, `TOKEN_ENC_KEY`,
-`ADMIN_EMAILS` and one OAuth client to sign in with. Deploy with those, sign in
-with an address in `ADMIN_EMAILS`, and /setup adds the family (each by the
-address they sign in with), a model provider for scheduled jobs if you want
-them, and the timezone, with no redeploys. Everything below can also be seeded
+`CRON_SECRET`, `ADMIN_EMAILS` and one OAuth client to sign in with. Deploy with
+those, sign in with an address in `ADMIN_EMAILS`, and /setup adds the family
+(each by the address they sign in with) and the timezone, with no redeploys. Everything below can also be seeded
 through the environment: an env var for a dashboard-managed setting is read
 **once**, the first time the deployment sees that setting, and copied into the
 dashboard's encrypted store, which owns it from then on. The env var is never
@@ -126,7 +119,7 @@ read again and can be deleted; change the setting in Settings.
 
 Google takes an AI agent's Calendar calls only through its own MCP server (its
 Workspace AI Tools terms), and Hearth's every calendar call is an agent's: a
-member's MCP client or a scheduled job's model asks for it. So Hearth calls
+member's MCP client asks for it. So Hearth calls
 `calendarmcp.googleapis.com`, never the Calendar REST API, and needs two OAuth
 **Web application** clients, both with this authorised redirect URI:
 
@@ -186,89 +179,18 @@ not, since it goes through the sign-in client.
   there, so its next build only records them. `drizzle.config.ts` prefers
   `DATABASE_URL_UNPOOLED` for DDL, since pgbouncer in transaction mode is a
   poor host for migrations.
-- **Upstash QStash**: optional, for scheduled jobs. One recurring schedule,
-  `0 * * * *`, POSTing to `https://<your-deployment>/api/tick`. Copy both
-  signing keys into Settings → Scheduler (or the env). Hourly is deliberate:
-  every tick wakes the Neon compute and the free plan keeps it awake for five
-  minutes afterwards, so a tick every five minutes never lets it sleep. That is
-  0.25 CU around the clock, 180 CU-hours a month against the 100 the free plan
-  allows, after which Neon suspends the database until the next month. Hourly
-  ticks cost about 16 CU-hours a month. A reminder due between ticks runs at
-  the next one, so schedules belong on the hour. Hearth holds itself to this:
-  it learns the tick grid from QStash's own calls (a retry of a failed one lands
-  off the grid, so it counts only for a tick that left no record, and then at
-  the time that tick was due), `create_automation` refuses a cron that would
-  not land on a tick and offers the nearest that does, and Home marks any
-  reminder already off the grid with the tick it will really run at. (Vercel
-  Hobby cron is once-a-day minimum, which cannot drive reminders.)
+- **Vercel Cron**: `vercel.json` has Vercel call `/api/tidy` once a day, at
+  17:00 UTC (4am in a Melbourne summer, 3am in winter), which the Hobby plan
+  allows. Set `CRON_SECRET` in the project's environment variables to a random
+  string of letters and numbers (`openssl rand -hex 32`); Vercel sends it as a
+  bearer token, and the route turns away any call without it before it touches
+  the database, so nobody can keep Neon awake by calling it. A deployment keeps
+  the `CRON_SECRET` it was built with: set it, then deploy. Unset, the tidy-up
+  lets nobody in.
 - **Tavily**: API key, 1k credits a month free, for `web_search`.
 - **OpenWeatherMap**: optional; a free key from
   [home.openweathermap.org/api_keys](https://home.openweathermap.org/api_keys)
   powers `weather` and the morning brief, cached so the free tier is never dented.
-- **Google AI Studio**, **OpenRouter** or a **self-hosted** model: optional; see
-  [Model chain](#model-chain).
-- **Langfuse**: optional; a project's public and secret key turn on tracing of
-  every model call. See [Observability](#observability).
-
-### Model chain
-
-Hearth needs a model of its own only for scheduled jobs: reminders, watches,
-goal check-ins and jobs handed to helpers, and the checks on what they write.
-Everything a member asks for goes through their own MCP client, so a deployment
-with no model at all still serves every tool; only `create_automation`'s jobs
-have nothing to run them.
-
-Three tiers, tried in order, each dropping out when unconfigured. The order is
-`LLM_ORDER` and is editable from **Settings** by moving tiers up and down, so
-the thing you read is the thing you change. Self-hosted leads by default, being
-the only tier where nothing leaves the house. OpenRouter comes next, and
-Gemini's free quota covers for it.
-
-1. `LLM_BASE_URL` + `LLM_MODEL`: a self-hosted OpenAI-compatible endpoint
-2. `OPENROUTER_API_KEY` + `OPENROUTER_MODEL`
-3. `GEMINI_API_KEY` + `GEMINI_MODEL`
-
-Models are picked from what each provider actually serves rather than typed by
-hand, and only tool-capable ones are offered. Before promoting a candidate,
-probe it with a real tool call and a typed choice, the two things every slot
-has to do:
-
-```bash
-npm run probe -- openrouter '~deepseek/deepseek-flash-latest'
-```
-
-An id starting with `~` is OpenRouter's alias for a family's newest model, so
-the next DeepSeek Flash takes over without an edit. Quote it, or the shell
-reads the `~` as a home directory. The probe takes the provider's key from
-`.env.local`, or, when that holds the database URL and `TOKEN_ENC_KEY`, from
-the dashboard's store; it only reads the store.
-
-Each `*_MODEL` takes a comma-separated list tried left to right, so a tier can
-offer a fast model first and a stronger one behind it. Put `:free` models ahead
-of paid ones and the paid slot only ever answers when everything free has
-failed. A rate limit, timeout, provider outage, or a model that cannot drive
-tools all collapse to the same behaviour: move to the next slot. The one
-exception is a run that has already done something that would double if done
-again (added to a list, set up a reminder): the next slot would start from the
-instruction again and do it twice, so the run ends there with a problem report
-saying what was done so far. `LLM_REASONING` (none, minimal, low, medium, high)
-is passed through as `reasoning_effort` when set.
-
-**On training:** whether a provider may train on your prompts is an account
-setting at `openrouter.ai/settings/privacy`, not a property of a model. With
-training disabled OpenRouter simply will not route to providers that train, so
-**Test** next to each model in Settings is the practical answer: one that
-answers has not trained on you, one that is refused is being declined on your
-behalf.
-
-The checks are structured calls to the chain (each claim supported or not; the
-draft invented anything or only says there is nothing new), asked first of the
-models that have lately been returning an object. Code turns the answers into
-keep or hold, so the judge is never handed a verdict to reach. A draft the claim
-check has passed whole is held only on an invention the judge is sure of
-(`CHAIN_POST_CONFIDENCE` in `lib/agent.ts`), and when the judge quotes the one
-statement it faults, that statement is cut and the rest judged again rather than
-the whole report held.
 
 ### 4. Deploy
 
@@ -287,8 +209,8 @@ environment. A plain local `npm run build` finds no database and skips that
 step; point a local database at the schema with `npm run db:migrate`.
 
 Turn **Deployment Protection → Vercel Authentication** off. It is on by default
-for new projects and would make MCP clients, QStash and calendar apps bounce
-off an SSO redirect.
+for new projects and would make MCP clients and calendar apps bounce off an SSO
+redirect.
 
 A fresh deployment, end to end: sign in with an address in `ADMIN_EMAILS`, add
 yourself and the family at /setup, sign in again as yourself, make a key on Home
@@ -333,11 +255,11 @@ voids every key. Keys issued before keys were made on the web had the same forma
 and were carried over, labelled "Key from before keys were made on the web";
 revoke them on Home once their clients have a new one.
 
-A client is handed all 63 tools at once, and `hearth_context` beside them.
+A client is handed all 54 tools at once, and `hearth_context` beside them.
 `hearth_context` is the first call to make: who it is acting as, the household
 clock, the family and their linked accounts, the facts on file, the event
-proposals and open questions with the ids the other tools want, your goals,
-the helpers and routines, and the latest reports from your scheduled jobs.
+proposals and open questions with the ids the other tools want, your goals and
+the routines.
 
 Hearth reads and sends no mail: a client that has a mailbox of its own reaches it
 directly. Nothing is posted anywhere on a client's behalf: what a tool returns is
@@ -346,14 +268,13 @@ for the client to pass on.
 ## The morning brief and the money snapshot
 
 Both used to be scheduled posts. They are now reads a client asks for, gathered
-in code so they cost no model call of Hearth's own:
+in code:
 
 - **`morning_brief`**: what is on today on the family calendar and your own
   (Google or Outlook), what starts tomorrow, what is coming over the rest of the
-  fortnight (the family calendar, your calendar, your reminders and the board's
-  due dates), anything overdue or due today on the board, your reminders later
-  today, the events waiting on a yes, the weather, and the questions still open
-  for the family. "Today" means anything on during the day, so the third day of
+  fortnight (the family calendar, your calendar and the board's due dates),
+  anything overdue or due today on the board, the events waiting on a yes, the
+  weather, and the questions still open for the family. "Today" means anything on during the day, so the third day of
   a camp is on it too; tomorrow is only what starts then. A calendar that will
   not answer is listed under `could_not_read`. A quiet day says `nothing_new`.
   `how_to_read` says how to give it, in parts.
@@ -366,12 +287,10 @@ for it, whenever suits.
 
 ## Proposing dates for the family calendar
 
-Dates a client or a scheduled job finds (on a school's site, in Notion, in
-something a member pastes in) become **proposals**, never calendar entries: a
-person says yes first, from a client (`accept_event_proposal`) or on Home. A
-proposal is tagged with where it came from, and a scheduled job can propose too
-("every weekday at 7am, check the school's news page for anything with a date in
-it and propose it for the family calendar").
+Dates a client finds (on a school's site, in Notion, in something a member
+pastes in) become **proposals**, never calendar entries: a person says yes
+first, from a client (`accept_event_proposal`) or on Home. A proposal is tagged
+with where it came from.
 
 The same notice is never proposed twice, however many mornings it turns up or
 however many clients read it. Before anything is proposed, code looks for the
@@ -398,36 +317,7 @@ Accepting says what happened, in `status`:
 An accept never leaves a proposal quietly still waiting, and the proposal is
 claimed before the event is added, so two yeses cannot add it twice. A proposal
 whose occasion has passed, or whose event reached the calendar another way,
-drops out of every list at once, and the next tick records why.
-
-## Jobs on a schedule, and their reports
-
-`create_automation` sets a job up in its member's name, with read-only tools,
-and says how often:
-
-- **always**, the default: on every time its cron gives.
-- **once**: a reminder or a job for later, given as a single local time (`at`)
-  and kept as that very moment: a cron has no year. The claim that starts its
-  run switches it off, and once it has had its run it leaves the list.
-- **until**: on a schedule until it finds what it is waiting for. "Let me know
-  when the school's site lists the camp dates" checks hourly, says nothing while there
-  is nothing, and once it reports, the report says it has stopped and the job
-  leaves the list.
-
-Nothing is posted anywhere. What a run finds is kept as a **report** for the
-member who set it up: `hearth_context` carries the last three days' newest few,
-`list_reports` reads back thirty days, and Home lists them. A report is one of:
-
-- **found this**: what the job wrote, through both checks, perhaps with a note
-  (a statement cut, the checks unavailable, the output allowance cutting its end);
-- **held back by the checks**: the unchecked draft, marked, with why;
-- **ran into a problem**: what went wrong, from the job's own PROBLEM line or a
-  failure.
-
-A job runs as its author: their own calendar alone. An author revoked or removed takes
-their jobs with them: they are paused before they run again. Home marks each job
-with **once** or **until it happens**, and every member pauses, resumes or
-deletes their own there.
+drops out of every list at once, and the daily tidy-up records why.
 
 ## What it remembers
 
@@ -444,38 +334,19 @@ Home lists it until it is answered, and any member can answer from a client
 keeps the corrected version, a no keeps nothing. A yes that changes only a number
 or a "not" in a Known fact retires the old one, so the two do not both stand.
 
-Scheduled jobs read the same facts. A standing instruction remembered earlier,
-such as leaving one source out, holds for every job. Home lists what is
-remembered with a Forget for each; forgetting is soft, so a fact can be brought
-back by hand.
+Home lists what is remembered with a Forget for each; forgetting is soft, so a
+fact can be brought back by hand.
 
 ## Goals
 
 Some things take weeks: a trip to save for, a birthday party, a house to ready for
 sale. `create_goal` keeps one: what done looks like, the date it is meant for, and
 its plan as steps of its own, ticked off from a client or on Home, never one of the
-household's shared lists. A check-in is set up beside it, Sunday at 7pm unless asked
-otherwise: an ordinary scheduled job that reads the goal with `goal_status` and
-reports the progress, the next open step and the days left, ending with one question
-that would move it forward. Done or dropped closes it and removes its check-in;
-reopening one sets the check-in up again.
+household's shared lists, and a record of progress in its owner's words. Done or
+dropped closes it, and a closed goal can be reopened.
 
 A goal is its owner's alone: another member's client never sees it, and Home shows
 it to its owner only.
-
-## Helpers
-
-A helper is a specialist role: Chef for meals, Treasurer for the money, Planner for
-the calendars, Researcher for finding things out, Secretary for turning meeting
-notes into a recap, Coach for goals. Those six come ready to add by name alone
-("add the Chef helper"); any other needs a role, written as its standing
-instructions. `hand_off` gives a helper a job to do in the background: research to
-look into, a week of dinners to plan. It runs at the next tick unless a time is
-given, as that helper, with read-only tools and both checks, and its report carries
-the helper's name. Asked to talk to a helper by name, a client takes its role up
-itself; `hearth_context` lists each with its role. A helper cannot be given a family
-member's name, or Hearth's own. Removing one leaves the jobs already handed to it to
-Hearth itself.
 
 ## Routines
 
@@ -483,9 +354,7 @@ Something the household does the same way each time is taught once and run by na
 `save_routine` writes the steps down as instructions, with the lists, people and
 details that make them repeatable; saving under a name already kept replaces its
 steps. `run_routine` hands the steps back to the caller, which carries them out with
-its own tools. A routine can run on a schedule too ("every Sunday at 5pm do the
-Sunday reset"), where it gets a scheduled run's read-only tools: anything that would
-need a yes is drafted or proposed, never done.
+its own tools.
 
 ## Shared lists
 
@@ -585,7 +454,7 @@ reach JQL, so a quote cannot rewrite the query or reach another project.
 
 Every write a tool makes that goes through is kept as one line a person can read, on
 the record of the member it was done for, with how it was asked for: through an MCP
-client, on Home, or by one of their scheduled jobs. A write that failed, or that
+client or on Home. A write that failed, or that
 changed nothing after all (a proposal already standing, an accept waiting on a
 confirmation, a fact already known), is not kept, and a record that cannot be written
 never fails the call that made the change.
@@ -598,9 +467,9 @@ record keeps ninety days.
 ## The web dashboard
 
 The site root is a sign-in screen (Google or Microsoft), then **Home**: anything
-waiting on a yes (the event proposals any member can settle), your reports, the month calendar, your goals, next
-up, your reminders, the shared lists, what is remembered and the questions still
-open, the helpers, what was changed in your name lately, and your MCP keys. Home is
+waiting on a yes (the event proposals any member can settle), the month calendar,
+your goals, next up, the shared lists, what is remembered and the questions still
+open, what was changed in your name lately, and your MCP keys. Home is
 not read-only: everything on it is something you could ask a client to do, one click
 closer.
 
@@ -626,15 +495,10 @@ Admins manage the family on Settings: add someone by name and the address they s
 with, change an address, allow, revoke, promote or remove. Adding an address already
 in the family renames that person and changes only what was filled in. The **last
 admin cannot be revoked, demoted or removed**, only succeeded, so the house cannot
-lock itself out. Removing someone takes their keys and links with them, and
-pauses their scheduled jobs.
+lock itself out. Removing someone takes their keys and links with them.
 
-System shows the chain's health over a week (per slot: how many calls it answered and
-how quickly, how many times it was skipped and why), which models ran the scheduled
-jobs, what was changed each day of the fortnight and how, every MCP key with whose it
-is and when it was last used, every reminder with its owner and schedule, and **Last
-tick**: when QStash last called the scheduler, flagged once three of its intervals
-have passed without one.
+System shows the household in numbers, how much was changed each day of the
+fortnight, and every MCP key with whose it is and when it was last used.
 
 Settings groups fold to a line each, showing live dots, how many keys are set and the
 values that are safe to show. Editable settings are a **fixed allowlist**:
@@ -642,35 +506,10 @@ values that are safe to show. Editable settings are a **fixed allowlist**:
 stolen session cannot repoint the deployment at another database or lock the owner
 out. Stored values are AES-256-GCM encrypted and are **never sent back to the
 browser** for credential-shaped keys. The store is read at the start of every request,
-on every instance, so a change applies to the next call or tick. The tick, the
-calendar feed and `/api/mcp` check a caller against what the instance already holds
-before reading the store or the database, so someone fetching junk every few minutes
-cannot keep the database awake and run out the free plan's compute hours.
-
-## Observability
-
-With `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` and `LANGFUSE_BASE_URL` set, every
-model call is traced to Langfuse: the prompt and reply, each tool call and its result,
-tokens, timing, and the checks on each scheduled report with their confidence. Each
-scheduled run is a trace of its own, `hearth.watcher`, and the calls inside it (the
-claim check, the keep-or-hold decision) nest under it rather than renaming it. The
-root of a run says what it was given and what came of it: its input is the
-instruction, facts and tool results its checks judged the draft against, its output
-what was kept or the draft held back, and its metadata the outcome (`kept`, `held
-back`, `skipped`, `not run`, `failed`), the decision and its confidence, and how many
-claims were checked. Tracing is registered once at server start from
-`instrumentation.ts` and is inert without the keys.
-
-Traces carry the household's data; set `LANGFUSE_RECORD_CONTENT=off` to keep only the
-shape of each call. The keys are environment variables, not dashboard settings,
-because the tracer starts before the database is read. The integration is built for
-Langfuse v4 (`@langfuse/otel` 5.4 or later, 5.13 installed); `tests/langfuse-v4.test.ts`
-guards that contract, down to every model call in the code sitting inside `traced()`.
-
-An LLM-as-a-judge rule in Langfuse ("Groundedness of scheduled reports") can score
-runs against their evidence: target the root observation of `hearth.watcher` traces
-whose metadata `draft` is `yes`. A trace scored *Not grounded* is the next case for
-`evals/`.
+on every instance, so a change applies to the next call. The tidy-up, the calendar
+feed and `/api/mcp` check a caller before reading the store or the database, so
+someone fetching junk every few minutes cannot keep the database awake and run out
+the free plan's compute hours.
 
 ## Safety properties
 
@@ -683,10 +522,9 @@ whose metadata `draft` is `yes`. A trace scored *Not grounded* is the next case 
   stored as SHA-256 digests; each carries an HMAC tag that is checked before the
   lookup, so a made-up one costs no database read. A revoked key's row is gone, so it
   never matches again; a member who is revoked or removed takes every key with them.
-- **One member's things stay theirs.** Personal calendars, goals, reminders, reports
-  and the record of changes are each member's own: no tool, client or page reads
-  another member's. The family calendar, lists, facts, proposals, helpers and
-  routines are the household's.
+- **One member's things stay theirs.** Personal calendars, goals and the record of
+  changes are each member's own: no tool, client or page reads another member's.
+  The family calendar, lists, facts, proposals and routines are the household's.
 - **OAuth for MCP clients** is PKCE (S256) only, for public clients; a client's
   registration, the approval it asks for and each code are signed tokens, a code is
   good for five minutes and one use, bound to its client, redirect and challenge, and
@@ -706,28 +544,12 @@ whose metadata `draft` is `yes`. A trace scored *Not grounded* is the next case 
 - Refresh tokens are AES-256-GCM encrypted with `TOKEN_ENC_KEY`.
 - The ICS feed sits behind a long random token, compared without early exit. An admin
   can replace it if the URL gets out; everyone subscribed then subscribes again.
-- `/api/tick` verifies the QStash signature.
-- Nothing that runs unattended can do what would need a yes. Scheduled jobs (handed to
-  a helper, a goal's check-in, a watch-until, a routine on a schedule) get read-only
-  tools (adding to a list and proposing an event aside), their author's calendar alone,
-  and every report goes through the claim check and the decision.
-- Once a scheduled run has read anything from outside the household, `read_url` (and
-  `read_recipe`) opens only a link that appears, as written, in something the run was
-  given or read, and not one the model had put into a tool call first, so it requests
-  no address composed in that run to carry the household's details out.
+- **Nothing runs unattended but the tidy-up.** `/api/tidy` takes only Vercel Cron's
+  `CRON_SECRET`, compared in constant time, and refuses everyone while it is unset.
+  It prunes old records and settles stale proposals; it touches no calendar, list or
+  fact, and acts for no member.
 
 ## Development
-
-### Evals
-
-`npm run evals` runs scheduled-run prompts against the live model chain with recorded
-tool results, and scores the reports two ways: deterministic checks (every dollar
-figure appears in what the tools returned, no trip read into a payee string, no
-working shown) and an LLM judge for groundedness. It also puts drafts to the claim
-check and the decision. The judge defaults to the last Gemini slot so it is not from
-the family under test; `EVAL_JUDGE_MODEL=provider:model` overrides it. Judge scores
-are reported and only fail the run with `EVAL_STRICT=1`. It spends quota, so it is not
-part of `npm test` or CI.
 
 ```bash
 npm run dev           # http://localhost:3000
@@ -740,8 +562,8 @@ npm run db:generate   # after editing lib/db/schema.ts; CI fails without it
 Query-layer tests run against a real Postgres, in process, via PGlite. The harness in
 `tests/helpers/db.ts` builds one database per test file with drizzle's migrator, the
 one the deploy runs, so the migrations in `drizzle/` go in as they will in production.
-Constraints, defaults and the claim-by-predicate updates that stop double-sends behave
-exactly as they do on Neon. `lib/db/index.ts` exposes `__setDb` purely so that
+Constraints, defaults and the claim-first updates that stop a proposal being accepted
+twice behave exactly as they do on Neon. `lib/db/index.ts` exposes `__setDb` purely so that
 instance can be swapped in.
 
 To try a client against a local server, run `npm run dev`, sign in, make a key on Home

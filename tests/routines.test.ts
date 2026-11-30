@@ -6,7 +6,6 @@ import type { ToolContext } from '@/lib/tools/context'
 import { routineTools } from '@/lib/tools/routines'
 import { context } from '@/lib/mcp'
 import { describeWrite } from '@/lib/activity'
-import { CUSTOM_AUTOMATION_TOOLS } from '@/lib/tools'
 
 let client: PGlite
 let ctx: ToolContext
@@ -71,11 +70,10 @@ describe('routines', () => {
     expect(await call(routines(), 'save_routine', { name: 'x', steps: ['  '] })).toEqual({ error: 'A routine needs at least one step.' })
   })
 
-  it('are in an MCP client\'s context by name, and a scheduled run can run one', async () => {
+  it('are in an MCP client\'s context by name', async () => {
     await call(routines(), 'save_routine', { name: 'Sunday reset', steps: ['x'] })
     const text = await context(ctx.member!, new Date())
     expect(text).toContain('Routines kept (run_routine by name when one is asked for, then carry out its steps): Sunday reset.')
-    expect(CUSTOM_AUTOMATION_TOOLS).toContain('run_routine')
   })
 
   it('are on the record in words', () => {

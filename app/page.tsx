@@ -4,7 +4,7 @@ import { hydrateSecrets } from '@/lib/settings'
 import { gatherFamilyStats } from '@/lib/stats'
 import { Shell } from './shell'
 import { Calendar } from './calendar'
-import { NextUp, Reminders, FamilyLists, Proposals, Remembered, Lately, Goals, Helpers, Reports } from './family-panels'
+import { NextUp, FamilyLists, Proposals, Remembered, Lately, Goals } from './family-panels'
 import { McpKeys } from './mcp-keys'
 import { allowedMembers } from '@/lib/db/queries'
 import { appUrl } from '@/lib/env'
@@ -41,13 +41,6 @@ export default async function HomePage({
         </section>
       ) : null}
 
-      {stats.reports.length > 0 ? (
-        <section>
-          <h2>Reports</h2>
-          <Reports reports={stats.reports} />
-        </section>
-      ) : null}
-
       <Calendar month={stats.calendar} />
 
       {stats.goals.length > 0 ? (
@@ -64,11 +57,6 @@ export default async function HomePage({
         </section>
 
         <section>
-          <h2>Reminders</h2>
-          <Reminders automations={stats.automations} scheduler={stats.scheduler} />
-        </section>
-
-        <section>
           <h2>Lists</h2>
           <FamilyLists lists={stats.lists} />
         </section>
@@ -78,13 +66,6 @@ export default async function HomePage({
         <h2>Remembered</h2>
         <Remembered memories={stats.memories} questions={stats.questions} />
       </section>
-
-      {stats.helpers.length > 0 ? (
-        <section>
-          <h2>Helpers</h2>
-          <Helpers helpers={stats.helpers} />
-        </section>
-      ) : null}
 
       <section>
         <h2>Lately</h2>

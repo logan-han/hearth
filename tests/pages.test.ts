@@ -5,7 +5,6 @@ import type { PGlite } from '@electric-sql/pglite'
 import { freshDb, closeDb } from './helpers/db'
 import * as q from '@/lib/db/queries'
 import type { Member } from '@/lib/db/schema'
-import { recordModelEvent } from '@/lib/model-events'
 import { jar } from './helpers/next-headers'
 
 /**
@@ -87,20 +86,15 @@ describe('Home', () => {
     expect(page).not.toContain('href="/system"')
   })
 
-  it("shows a member their own reports and keys, and where to connect a client, and never another member's", async () => {
+  it("shows a member their own keys, and where to connect a client, and never another member's", async () => {
     const juno = (await q.allMembers()).find((m) => m.name === 'Juno')!
-    await q.addReport({ memberId: ada.id, automationId: null, label: 'Camp dates', status: 'held', body: 'Camp is 3 to 5 March', detail: 'Held back: unsure' })
-    await q.addReport({ memberId: juno.id, automationId: null, label: 'Juno only', status: 'ready', body: 'Not for Ada' })
     await q.issueMcpKey(ada.id, 'Claude on the laptop')
     await q.issueMcpKey(juno.id, 'Juno phone')
     await q.addProposal({ title: 'Working bee', startsAt: new Date(Date.now() + 86_400_000), endsAt: new Date(Date.now() + 90_000_000) })
     await asMember()
 
     const page = await home()
-    expect(page).toContain('Reports')
-    expect(page).toContain('Camp dates')
-    expect(page).toContain('held back')
-    expect(page).not.toContain('Juno only')
+    for (const gone of ['Reports', 'Reminders', 'Helpers']) expect(page).not.toContain(`<h2>${gone}</h2>`)
     expect(page).toContain('Claude and other MCP clients')
     expect(page).toContain('Claude on the laptop')
     expect(page).not.toContain('Juno phone')
@@ -140,39 +134,23 @@ describe('System', () => {
     const page = html(await SystemPage())
     expect(page).toContain('Calendars linked')
     expect(page).toContain('MCP keys')
-    expect(page).toContain('No model calls recorded yet.')
     expect(page).toContain('Nothing changed in the last fortnight.')
-    expect(page).toContain('No scheduled run yet.')
     expect(page).toContain('No keys yet.')
-    expect(page).toContain('None scheduled.')
-    expect(page).toContain('no tick recorded yet')
     expect(page).not.toMatch(/chat|telegram/i)
   })
 
-  it('shows an admin how the chain has fared, the changes, the keys and the reminders', async () => {
+  it('shows an admin the changes and the keys, and nothing of a chain, a scheduler or reminders', async () => {
     await q.recordActivity({ memberId: ada.id, via: 'mcp', tool: 'add_to_list', summary: 'added milk' })
-    await q.recordActivity({ memberId: ada.id, via: 'watcher', tool: 'propose_family_event', summary: 'proposed' })
-    await recordModelEvent({ slot: 'gemini:gemini-flash', purpose: 'hearth.watcher', outcome: 'answered', ms: 1200 })
-    await recordModelEvent({ slot: 'gemini:gemini-flash', purpose: 'hearth.watcher', outcome: 'failed', error: '429 Too Many Requests' })
-    // A slot since taken out of the chain still shows what it did this week.
-    await recordModelEvent({ slot: 'openrouter:retired', purpose: 'hearth.decision', outcome: 'answered', ms: 800 })
+    await q.recordActivity({ memberId: ada.id, via: 'web', tool: 'propose_family_event', summary: 'proposed' })
     await q.issueMcpKey(ada.id, 'Claude Desktop')
-    await q.addAutomation({ memberId: ada.id, label: 'Bin night', cronExpr: '0 19 * * 1', instruction: 'x', nextRunAt: new Date(Date.now() + 86_400_000) })
-    await q.recordTick(new Date())
     await asAdmin()
 
     const page = html(await SystemPage())
-    expect(page).toContain('gemini:gemini-flash')
-    expect(page).toContain('typically 1.2 s')
-    expect(page).toContain('skipped 1 time: rate limited ×1')
-    expect(page).toContain('openrouter:retired')
-    expect(page).toContain('never skipped')
-    expect(page).toContain('Grey is what members changed')
-    expect(page).toContain('100%')
+    expect(page).toContain('What members changed each day')
+    expect(page).toMatch(/title="\d{4}-\d{2}-\d{2}: 2 changes"/)
     expect(page).toContain('Claude Desktop')
     expect(page).toContain('not used yet')
-    expect(page).toContain('Bin night')
-    expect(page).toContain('just now')
+    expect(page).not.toMatch(/Last tick|Chain health|Scheduled runs|<h2>Reminders<\/h2>/)
     expect(page).not.toContain(DENIED)
   })
 })
@@ -183,17 +161,18 @@ describe('Settings', () => {
     const page = html(await SettingsPage())
     expect(page).toContain(DENIED)
     expect(page).not.toContain('juno@hearth.example')
-    expect(page).not.toContain('Who answers')
+    expect(page).not.toContain('Household timezone')
   })
 
-  it('shows an admin the family, the chain and the settings, with nothing of a chat bot', async () => {
+  it('shows an admin the family and the settings, with nothing of a chat bot, a model chain or a scheduler', async () => {
     await asAdmin()
     const page = html(await SettingsPage())
     expect(page).toContain('juno@hearth.example')
-    expect(page).toContain('Who answers')
+    expect(page).toContain('Household timezone')
     expect(page).toContain('Sign everyone out')
     expect(page).not.toContain(DENIED)
     expect(page).not.toMatch(/telegram|webhook|bot token/i)
+    expect(page).not.toMatch(/Who answers|Gemini|OpenRouter|QStash|Scheduler/)
   })
 })
 
@@ -212,6 +191,7 @@ describe('Setup', () => {
     expect(page).toContain('juno@hearth.example')
     expect(page).toContain('Connect an MCP client')
     expect(page).not.toMatch(/telegram|botfather|webhook/i)
+    expect(page).not.toMatch(/QStash|scheduled jobs|Gemini|OpenRouter/)
   })
 })
 

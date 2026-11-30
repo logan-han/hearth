@@ -76,8 +76,8 @@ describe('the tools an MCP client is offered', () => {
   it('offers the whole set at once', () => {
     expect(names()).toEqual(
       expect.arrayContaining([
-        'web_search', 'add_family_event', 'create_calendar_event', 'jira_create_issue', 'create_automation',
-        'morning_brief', 'money_snapshot', 'list_reports', 'accept_event_proposal',
+        'web_search', 'add_family_event', 'create_calendar_event', 'jira_create_issue',
+        'morning_brief', 'money_snapshot', 'accept_event_proposal', 'create_goal', 'run_routine',
       ]),
     )
   })
@@ -85,6 +85,15 @@ describe('the tools an MCP client is offered', () => {
   it('has no tool that only meant something in a chat', () => {
     expect(names()).not.toContain('more_tools')
     expect(names()).not.toContain('import_calendar_file')
+  })
+
+  it('has no tool that set up, ran or read back a scheduled job', () => {
+    for (const gone of [
+      'create_automation', 'list_automations', 'pause_automation', 'delete_automation', 'list_reports',
+      'create_helper', 'list_helpers', 'remove_helper', 'hand_off',
+    ]) {
+      expect(names(), gone).not.toContain(gone)
+    }
   })
 
   it('puts the context first', () => {
@@ -236,29 +245,11 @@ describe('the context a client reads first', () => {
     expect(line).toBe(`- goal_id ${done.id}: "Tidy the shed", 1 of 1 steps done`)
   })
 
-  it('names the helpers and the routines kept', async () => {
-    await q.addHelper({ name: 'Chef', role: 'Plans meals. Keeps to allergies.', createdBy: member.id })
+  it('names the routines kept', async () => {
     await q.saveRoutine({ name: 'Sunday reset', steps: 'Clear the fridge', createdBy: member.id })
     const result = await read()
-    expect(result).toContain('- Chef: Plans meals.')
-    expect(result).not.toContain('Keeps to allergies')
     expect(result).toContain('Routines kept')
     expect(result).toContain('Sunday reset')
-  })
-
-  it("carries the caller's latest reports, from the last few days only, and never another member's", async () => {
-    const sam = await add('Sam')
-    await q.addReport({ memberId: member.id, automationId: null, label: 'Camp dates', status: 'ready', body: 'The camp is 3 to 5 March.', helper: 'Researcher' })
-    await q.addReport({ memberId: member.id, automationId: null, label: 'Bills', status: 'held', body: 'Draft', detail: 'Held back: invented a figure.' })
-    await q.addReport({ memberId: sam.id, automationId: null, label: 'Secret', status: 'ready', body: 'Not yours' })
-    const old = await q.addReport({ memberId: member.id, automationId: null, label: 'Ancient', status: 'ready', body: 'Long ago' })
-    await client.query(`update automation_reports set created_at = now() - interval '10 days' where id = $1`, [old.id])
-    const result = await context(member)
-    expect(result).toContain('Reports from your scheduled jobs')
-    expect(result).toContain('Camp dates (Researcher), found this: The camp is 3 to 5 March.')
-    expect(result).toContain('Bills, held back by the checks: Draft [Held back: invented a figure.]')
-    expect(result).not.toContain('Not yours')
-    expect(result).not.toContain('Long ago')
   })
 
   it('carries what the household knows, ids and all', async () => {

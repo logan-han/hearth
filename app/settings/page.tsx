@@ -1,12 +1,11 @@
 import { requireAdmin } from '@/lib/auth/session'
-import { hydrateSecrets, listSettings, SETTING_GROUPS, GROUP_NOTES } from '@/lib/settings'
+import { hydrateSecrets, listSettings, SETTING_GROUPS } from '@/lib/settings'
 import { allMembersWithLinks, calendarToken, FEED_EDGE_SECONDS } from '@/lib/db/queries'
 import { appUrl } from '@/lib/env'
-import { gatherStats } from '@/lib/stats'
+import { integrations } from '@/lib/stats'
 import { Shell } from '../shell'
 import { SettingsForm } from '../settings-form'
 import { MembersForm } from '../members-form'
-import { ChainForm } from '../chain-form'
 import { Denied } from '../denied'
 import { FeedAddress } from '../feed-address'
 
@@ -17,12 +16,7 @@ export default async function SettingsPage() {
   if (!session) return <Denied />
 
   await hydrateSecrets()
-  const [settings, members, stats, feedToken] = await Promise.all([
-    listSettings(),
-    allMembersWithLinks(),
-    gatherStats(),
-    calendarToken(),
-  ])
+  const [settings, members, feedToken] = await Promise.all([listSettings(), allMembersWithLinks(), calendarToken()])
 
   return (
     <Shell session={session} here="/settings">
@@ -42,8 +36,7 @@ export default async function SettingsPage() {
         </div>
       </section>
       <FeedAddress initial={`${appUrl()}/api/calendar/${feedToken}/family.ics`} edgeHours={FEED_EDGE_SECONDS / 3600} />
-      <ChainForm initial={stats.chain} shares={stats.models} />
-      <SettingsForm initial={settings} groups={SETTING_GROUPS} notes={GROUP_NOTES} status={stats.connected} />
+      <SettingsForm initial={settings} groups={SETTING_GROUPS} status={integrations()} />
     </Shell>
   )
 }

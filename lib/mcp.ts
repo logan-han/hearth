@@ -14,20 +14,17 @@ import { z } from 'zod'
 import { buildTools, allToolNames } from './tools'
 import type { ToolContext } from './tools/context'
 import {
-  listMemories, openQuestions, connectionsFor, allMembersWithLinks, pendingProposals, goalsIn,
-  listHelpers, listRoutines, reportsFor,
+  listMemories, openQuestions, connectionsFor, allMembersWithLinks, pendingProposals, goalsIn, listRoutines,
 } from './db/queries'
 import { goalSummary } from './tools/goals'
 import { spanLabel } from './tools/familycal'
-import { reportView } from './tools/automation'
-import { roleInBrief } from './helpers'
 import { hydrateSecrets } from './settings'
 import { formatLocal } from './cron'
 import { timezone, appUrl } from './env'
 import { describeError } from './errors'
 import type { Member } from './db/schema'
 
-export const SERVER_INFO = { name: 'hearth', version: '2.0.0' }
+export const SERVER_INFO = { name: 'hearth', version: '3.0.0' }
 
 /** The name of the tool that carries what a client needs before its first call. */
 export const CONTEXT_TOOL = 'hearth_context'
@@ -76,8 +73,8 @@ export function descriptors(): Descriptor[] {
       name: CONTEXT_TOOL,
       description:
         'Who you are acting as, the household clock, the family and their linked accounts, the facts on file, ' +
-        'the event proposals awaiting a yes, the questions still open, your goals, the helpers and routines, ' +
-        'and the latest reports from your scheduled jobs. Read it before your first call; the ids the other tools take come from here.',
+        'the event proposals awaiting a yes, the questions still open, your goals and the routines. ' +
+        'Read it before your first call; the ids the other tools take come from here.',
       inputSchema: z.object({}),
     },
     ...allToolNames().map((name) => ({
@@ -119,19 +116,15 @@ export async function callTool(name: string, input: unknown, caller: Caller): Pr
 
 /** Facts are cheap to keep and costly to read; the context carries the newest few dozen, recall the rest. */
 const FACTS_IN_CONTEXT = 50
-/** How far back the context looks for reports from the member's scheduled jobs. */
-const REPORT_DAYS = 3
-const REPORTS_IN_CONTEXT = 5
 
 /**
  * Everything a client needs before its first call: who it acts as, the
  * household clock, the family and their linked accounts, what is waiting on
- * a yes, the open questions, the member's own goals, the helpers and
- * routines, the latest reports and the facts on file. Another member's goals
- * and reports are never in it.
+ * a yes, the open questions, the member's own goals, the routines and the
+ * facts on file. Another member's goals are never in it.
  */
 export async function context(member: Member, now: Date = new Date()): Promise<string> {
-  const [memories, questions, members, connections, proposals, goals, crew, routines, reports] = await Promise.all([
+  const [memories, questions, members, connections, proposals, goals, routines] = await Promise.all([
     listMemories(FACTS_IN_CONTEXT).catch(() => []),
     openQuestions().catch(() => []),
     allMembersWithLinks().catch(() => []),
@@ -140,9 +133,7 @@ export async function context(member: Member, now: Date = new Date()): Promise<s
     goalsIn({ memberId: member.id })
       .then((rows) => Promise.all(rows.map((g) => goalSummary(g, now))))
       .catch(() => []),
-    listHelpers().catch(() => []),
     listRoutines().catch(() => []),
-    reportsFor(member.id, { since: new Date(now.getTime() - REPORT_DAYS * 86_400_000), limit: REPORTS_IN_CONTEXT }).catch(() => []),
   ])
 
   const lines = [
@@ -183,21 +174,8 @@ export async function context(member: Member, now: Date = new Date()): Promise<s
       ),
     )
   }
-  if (crew.length) {
-    lines.push('Helpers (hand_off gives one a job to do in the background; asked to talk to one, take its role up):')
-    lines.push(...crew.map((h) => `- ${h.name}: ${roleInBrief(h.role)}`))
-  }
   if (routines.length) {
     lines.push(`Routines kept (run_routine by name when one is asked for, then carry out its steps): ${routines.map((r) => r.name).join('; ')}.`)
-  }
-  if (reports.length) {
-    lines.push(`Reports from your scheduled jobs in the last ${REPORT_DAYS} days, newest first (list_reports for more):`)
-    lines.push(
-      ...reports.map((r) => {
-        const v = reportView(r)
-        return `- ${v.when}, ${v.from}${v.helper ? ` (${v.helper})` : ''}, ${v.status}: ${v.report.replace(/\s+/g, ' ').slice(0, 300)}${v.detail ? ` [${v.detail}]` : ''}`
-      }),
-    )
   }
   if (memories.length) {
     lines.push('Known household facts:')

@@ -98,8 +98,7 @@ export async function DELETE(req: Request) {
     return NextResponse.json({ error: 'That is the only admin. Make someone else an admin first.' }, { status: 400 })
   }
 
-  // Removed is revoked as well: their keys, links and drafts go with them, and
-  // their scheduled jobs are paused before the row that says whose they are goes.
+  // Removed is revoked as well: their keys and links go with them.
   const gone = await deleteMember(id)
   return gone
     ? NextResponse.json({ ok: true, members: await allMembersWithLinks() })

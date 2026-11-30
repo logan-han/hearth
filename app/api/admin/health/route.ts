@@ -13,7 +13,7 @@ export const dynamic = 'force-dynamic'
 /**
  * Live validity, not mere presence: each configured integration gets the
  * cheapest authenticated call its API offers, so a revoked key shows up on the
- * Settings page instead of failing silently at 9pm in a watcher.
+ * Settings page instead of failing the next time a member's client asks.
  */
 const PROBES: { name: string; configured: () => boolean; run: () => Promise<unknown> }[] = [
   { name: 'PocketSmith', configured: ps.pocketsmithConfigured, run: () => ps.userId() },

@@ -1,48 +1,8 @@
-import { Cron } from 'croner'
 import { timezone } from './env'
 
 const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/
 
 export { timezone }
-
-/**
- * Next fire time for a 5-field cron expression, evaluated in `tz`
- * (Australia/Melbourne by default, so DST shifts are handled for us).
- * Returns null when the expression never fires again.
- */
-export function nextRun(cronExpr: string, from: Date = new Date(), tz: string = timezone()): Date | null {
-  const job = new Cron(cronExpr, { timezone: tz, paused: true })
-  const next = job.nextRun(from)
-  job.stop()
-  return next ?? null
-}
-
-/**
- * The five-field cron for one moment in household time: its minute, hour, day
- * and month. It comes round again on that date every year, so it is only for
- * an automation that switches itself off after its first run.
- */
-export function cronAt(at: Date, tz: string = timezone()): string {
-  const parts = Object.fromEntries(
-    new Intl.DateTimeFormat('en-US', { timeZone: tz, hour12: false, month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric' })
-      .formatToParts(at)
-      .filter((p) => p.type !== 'literal')
-      .map((p) => [p.type, Number(p.value)]),
-  ) as Record<string, number>
-  return `${parts.minute} ${parts.hour % 24} ${parts.day} ${parts.month} *`
-}
-
-/** True when the expression parses as a cron croner accepts. */
-export function isValidCron(cronExpr: string, tz: string = timezone()): boolean {
-  try {
-    const job = new Cron(cronExpr, { timezone: tz, paused: true })
-    const ok = job.nextRun() !== null
-    job.stop()
-    return ok
-  } catch {
-    return false
-  }
-}
 
 /** Human-ish rendering of a date in the family timezone, for prompts and replies. */
 export function formatLocal(d: Date, tz: string = timezone()): string {
@@ -189,10 +149,9 @@ export function formatLocalTime(d: Date, tz: string = timezone()): string {
 }
 
 /**
- * The household's clock, worded the same in every prompt and at the head of
- * the evidence a draft is checked against. A checker shown an event and the
- * statement that it is on today cannot say so without knowing the date, and
- * once cut a day's one event out of the brief for want of it.
+ * The household's clock in one line, at the head of the morning brief and the
+ * money snapshot: whoever passes on "today" or "tomorrow" from them needs the
+ * date they mean, which a client in another zone would otherwise take from its own.
  */
 export function clockLine(now: Date, tz: string = timezone()): string {
   return `NOW: ${formatLocal(now, tz)} (${tz}). TODAY: ${localDateKey(now, tz)}.`

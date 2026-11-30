@@ -12,15 +12,15 @@ import { requireMember, type ToolContext } from './context'
 
 /**
  * How to read the brief, said once beside it: the parts it falls into, and
- * what is left out. Grounding rules, as the scheduled brief was written to,
- * so a client phrases what is there and nothing else.
+ * what is left out. Grounding rules, so a client phrases what is there and
+ * nothing else.
  */
 export const BRIEF_GUIDE = [
   'Give it in named parts, leaving out a part with nothing in it.',
   'Today: what is on, from the family calendar (events) and your own (calendars), with times and places as given. Tomorrow: what starts then. Coming up: the items under coming, in date order, to the date given as through.',
   'An event listed more than once, on one calendar or several, is one item.',
   'A calendar marked truncated had more events than fit: say the rest is not shown.',
-  'Overdue and due today: from the board, as given. Later today: your reminders. Waiting on a yes: the proposals, settled with accept_event_proposal or reject_event_proposal. Questions: ask each as worded, and settle an answer with answer_question.',
+  'Overdue and due today: from the board, as given. Waiting on a yes: the proposals, settled with accept_event_proposal or reject_event_proposal. Questions: ask each as worded, and settle an answer with answer_question.',
   'Nothing here was posted anywhere: this is yours to read out.',
 ].join(' ')
 
@@ -64,7 +64,7 @@ export function briefTools(ctx: ToolContext) {
     morning_brief: tool({
       description:
         'Your day at a glance, on demand: what is on today on the family calendar and your own, what starts tomorrow and what is coming over the fortnight, ' +
-        'the board, your reminders, the events waiting on a yes, the weather and the open questions. how_to_read says how to give it.',
+        'the board, the events waiting on a yes, the weather and the open questions. how_to_read says how to give it.',
       inputSchema: z.object({}),
       execute: async () => {
         requireMember(ctx)

@@ -187,6 +187,7 @@ describe('a household on migration 0008, when the next build moves it to MCP alo
 describe('a household on migration 0010, when the next build drops mail', () => {
   it('drops the drafts and every mail marker, and keeps the rest of its settings', async () => {
     const at0010 = migrationsUpTo(10)
+    const at0011 = migrationsUpTo(11)
     const client = new PGlite()
     const db = drizzle(client)
     try {
@@ -199,16 +200,67 @@ describe('a household on migration 0010, when the next build drops mail', () => 
           ('unspent:5', '{}'), ('last_tick_at', '2026-11-20T00:00:00.000Z'), ('calendar_token', 'tok'), ('signing_epoch', 'ep');
       `)
 
-      await migrate(db, { migrationsFolder: folder })
+      await migrate(db, { migrationsFolder: at0011 })
 
       const rows = async (query: string) => (await client.query<Record<string, unknown>>(query)).rows
-      expect(await rows(`select count(*)::int as n from drizzle.__drizzle_migrations`)).toEqual([{ n: journal.entries.length }])
+      expect(await rows(`select count(*)::int as n from drizzle.__drizzle_migrations`)).toEqual([{ n: 12 }])
       expect(await rows(`select to_regclass('public.email_drafts') as drafts`)).toEqual([{ drafts: null }])
       expect((await rows(`select key from settings order by key`)).map((r) => r.key)).toEqual(['calendar_token', 'last_tick_at', 'signing_epoch'])
       expect(await rows(`select name from members`)).toEqual([{ name: 'Rowan' }])
     } finally {
       await client.close()
       rmSync(at0010, { recursive: true, force: true })
+      rmSync(at0011, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('a household on migration 0011, when the next build drops scheduled jobs', () => {
+  it('drops the jobs, their reports, the helpers and the chain record, keeps its goals, and forgets the settings nothing reads', async () => {
+    const at0011 = migrationsUpTo(11)
+    const client = new PGlite()
+    const db = drizzle(client)
+    try {
+      await migrate(db, { migrationsFolder: at0011 })
+      await client.exec(`
+        insert into members (name, email, allowed, is_admin) values ('Rowan', 'rowan@example.com', true, true);
+        insert into helpers (name, role) values ('Chef', 'Plans meals.');
+        insert into automations (member_id, label, cron_expr, instruction, next_run_at, repeat, helper_id) values
+          (1, 'Goal check-in: Bali', '0 19 * * 0', 'check in', now(), 'always', null),
+          (1, 'Chef: dinners', '0 9 * * *', 'plan the week', now(), 'once', 1);
+        insert into automation_reports (member_id, automation_id, label, status, body) values (1, 2, 'Chef: dinners', 'ready', 'Tacos.');
+        insert into goals (member_id, title, automation_id) values (1, 'Bali', 1);
+        insert into goal_steps (goal_id, content) values (1, 'Book flights');
+        insert into model_events (slot, purpose, outcome) values ('gemini:flash', 'hearth.watcher', 'answered');
+        insert into activity (member_id, via, tool, summary) values (1, 'watcher', 'add_to_list', 'added milk to the shopping list');
+        insert into settings (key, value) values
+          ('last_tick_at', '2026-11-30T21:00:00.000Z'), ('prev_tick_at', '2026-11-30T20:00:00.000Z'),
+          ('calendar_token', 'tok'), ('signing_epoch', 'ep');
+        insert into secrets (key, value) values
+          ('LLM_ORDER', 'x'), ('GEMINI_API_KEY', 'x'), ('GEMINI_MODEL', 'x'), ('OPENROUTER_API_KEY', 'x'), ('OPENROUTER_MODEL', 'x'),
+          ('LLM_BASE_URL', 'x'), ('LLM_API_KEY', 'x'), ('LLM_MODEL', 'x'),
+          ('QSTASH_CURRENT_SIGNING_KEY', 'x'), ('QSTASH_NEXT_SIGNING_KEY', 'x'), ('TICK_SECRET', 'x'),
+          ('LANGUAGE', 'x'), ('ASSISTANT_NAME', 'x'),
+          ('TAVILY_API_KEY', 'x'), ('TIMEZONE', 'x'), ('UNITS', 'x');
+      `)
+
+      await migrate(db, { migrationsFolder: folder })
+
+      const rows = async (query: string) => (await client.query<Record<string, unknown>>(query)).rows
+      expect(await rows(`select count(*)::int as n from drizzle.__drizzle_migrations`)).toEqual([{ n: journal.entries.length }])
+      expect(
+        await rows(`select to_regclass('public.automations') as a, to_regclass('public.automation_reports') as r, to_regclass('public.helpers') as h, to_regclass('public.model_events') as m`),
+      ).toEqual([{ a: null, r: null, h: null, m: null }])
+      // A goal keeps its plan; only the check-in it pointed at goes.
+      expect(await rows(`select g.title, s.content from goals g join goal_steps s on s.goal_id = g.id`)).toEqual([{ title: 'Bali', content: 'Book flights' }])
+      expect(await rows(`select column_name from information_schema.columns where table_name = 'goals' and column_name = 'automation_id'`)).toEqual([])
+      // What a job changed stays on its member's record until it ages out.
+      expect(await rows(`select via, summary from activity`)).toEqual([{ via: 'watcher', summary: 'added milk to the shopping list' }])
+      expect((await rows(`select key from settings order by key`)).map((r) => r.key)).toEqual(['calendar_token', 'signing_epoch'])
+      expect((await rows(`select key from secrets order by key`)).map((r) => r.key)).toEqual(['TAVILY_API_KEY', 'TIMEZONE', 'UNITS'])
+    } finally {
+      await client.close()
+      rmSync(at0011, { recursive: true, force: true })
     }
   })
 })

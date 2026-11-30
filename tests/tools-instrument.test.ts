@@ -5,9 +5,9 @@ import * as q from '@/lib/db/queries'
 import type { ToolContext } from '@/lib/tools/context'
 
 /**
- * The edges of the wrapping every tool gets, and of the brief's own runner,
- * reached through tools made odd on purpose: a write that answers with
- * nothing, a tool with nothing to run, a board that cannot run in the brief.
+ * The edges of the wrapping every write tool gets, and of the brief's own
+ * runner, reached through tools made odd on purpose: a write that answers
+ * with nothing, a tool with nothing to run, a board that cannot run in the brief.
  */
 const odd = vi.hoisted(() => ({ boardRuns: true }))
 
@@ -50,35 +50,22 @@ beforeEach(async () => {
 })
 afterEach(async () => closeDb(client))
 
-describe('the wrapping every tool gets', () => {
+describe('the wrapping every write tool gets', () => {
   it('leaves a tool with nothing to run as it is', () => {
     const tools = buildTools(ctx) as unknown as Record<string, { execute?: unknown; description?: string }>
     expect(tools.show_lists.execute).toBeUndefined()
     expect(tools.show_lists.description).toBe('lists')
   })
 
-  it('takes a call with no input and a result of nothing, and keeps a write that answered nothing on the record', async () => {
-    const run: ToolContext = { ...ctx, typed: ['earlier'] }
-    expect(await call(run, 'weather', undefined)).toBeUndefined()
-    expect(run.typed).toEqual(['earlier', ''])
-    expect(run.seen?.at(-1)).toEqual({ text: '', typed: 2 })
-    expect(await call(run, 'add_to_list', { items: ['milk'] })).toBeUndefined()
-    expect(run.wrote).toEqual(['add_to_list'])
+  it('leaves a read alone, and keeps a write that answered nothing on the record', async () => {
+    expect(await call(ctx, 'weather', undefined)).toBeUndefined()
+    expect(await call(ctx, 'add_to_list', { items: ['milk'] })).toBeUndefined()
     expect((await q.recentActivity({ memberId: ctx.member!.id })).map((a) => a.summary)).toEqual(['added milk to the shopping list'])
   })
 
   it('files a write with no member behind it under nobody', async () => {
     await call({ ...ctx, member: null }, 'add_to_list', { items: ['bread'] })
     expect((await q.recentActivity()).map((a) => [a.summary, a.who])).toEqual([['added bread to the shopping list', null]])
-  })
-
-  it('reads a link with no address as nothing to vouch for, and opens no link once outside text is read with nothing seen', async () => {
-    const clean: ToolContext = { ...ctx }
-    const r = (await call(clean, 'read_url', {})) as Record<string, unknown>
-    expect(r.error).toBeDefined()
-    expect(clean.seen?.[0]).toEqual({ text: '', typed: 0 })
-    const tainted: ToolContext = { ...ctx, readUntrusted: true }
-    expect(String(((await call(tainted, 'read_url', { url: 'https://203.0.113.10/x' })) as Record<string, unknown>).error)).toContain('Not opened')
   })
 })
 

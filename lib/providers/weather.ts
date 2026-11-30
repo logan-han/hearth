@@ -20,8 +20,8 @@ export function homeCity(): string {
 export type Geo = { name: string; lat: number; lon: number; country?: string; state?: string }
 
 // Weather barely moves inside these windows, and the free tier should never be
-// dented by a chatty household or an hourly watcher. Per warm lambda, keyed by
-// everything except the api key; only successes are kept.
+// dented by a chatty household. Per warm lambda, keyed by everything except
+// the api key; only successes are kept.
 const TTL_MS = { geocode: 24 * 3600_000, current: 10 * 60_000, forecast: 30 * 60_000 } as const
 const cache = new Map<string, { at: number; value: unknown }>()
 

@@ -24,7 +24,7 @@ const ps = vi.hoisted(() => ({
 }))
 vi.mock('@/lib/providers/pocketsmith', async (orig) => ({ ...(await orig<typeof import('@/lib/providers/pocketsmith')>()), ...ps }))
 
-const { assembleBrief, gatherBrief, gatherSnapshot, remindersBetween, errorOf, isUnconfigured, isUnlinked, LOOK_AHEAD_DAYS } = await import('@/lib/brief')
+const { assembleBrief, gatherBrief, gatherSnapshot, errorOf, isUnconfigured, isUnlinked, LOOK_AHEAD_DAYS } = await import('@/lib/brief')
 const { briefTools, BRIEF_GUIDE, SNAPSHOT_GUIDE } = await import('@/lib/tools/brief')
 
 type BriefInput = Parameters<typeof assembleBrief>[0]
@@ -43,7 +43,6 @@ function fetched(over: Partial<BriefInput> = {}): BriefInput {
     weather: { summary: 'Fine' },
     proposals: { proposals: [] },
     questions: [],
-    reminders: [],
     ...over,
   }
 }
@@ -117,18 +116,17 @@ describe('assembleBrief', () => {
     expect(brief.empty).toBe(false)
   })
 
-  it("brings tomorrow's family events, the fortnight's, the board's dates and the reminders, each in its place", () => {
+  it("brings tomorrow's family events, the fortnight's and the board's dates, each in its place", () => {
     const brief = assembleBrief(fetched({
       tomorrowEvents: { events: [{ id: 2, title: 'Excursion' }] },
       comingEvents: { events: [{ id: 3, title: 'Fete' }] },
       board: { overdue: [{ key: 'HTL-1' }], due_today: [], due_next: [{ key: 'HTL-2', due: '2026-09-20' }, { key: 'HTL-3', due: '2026-10-30' }, { key: 'HTL-4' }] },
-      reminders: [{ label: 'bins', at: '7:00 pm', date: '2026-09-15' }, { label: 'rates', at: 'Thu 17 Sept, 9:00 am', date: '2026-09-17' }],
       proposals: { proposals: [{ id: 9, title: 'Disco' }] },
       questions: [{ id: 4, question: 'Who is at Hillside?' }],
     }))
     expect(brief.data.tomorrow).toMatchObject({ events: [{ id: 2, title: 'Excursion' }] })
-    expect(brief.data.coming).toMatchObject({ events: [{ id: 3, title: 'Fete' }], board: [{ key: 'HTL-2', due: '2026-09-20' }], reminders: [{ label: 'rates', at: 'Thu 17 Sept, 9:00 am' }] })
-    expect(brief.data.reminders).toEqual([{ label: 'bins', at: '7:00 pm' }])
+    expect(brief.data.coming).toMatchObject({ events: [{ id: 3, title: 'Fete' }], board: [{ key: 'HTL-2', due: '2026-09-20' }] })
+    expect(Object.keys(brief.data.coming as object).sort()).toEqual(['board', 'events', 'through'])
     expect(brief.data.board).toMatchObject({ overdue: [{ key: 'HTL-1' }], due_next: undefined })
     expect(brief.data.proposals).toEqual([{ id: 9, title: 'Disco' }])
     expect(brief.data.questions).toEqual([{ id: 4, question: 'Who is at Hillside?' }])
@@ -197,54 +195,31 @@ describe('gathering on demand', () => {
       expect(brief.empty).toBe(true)
     })
 
-    it("puts the open questions to the caller once, and lists their own reminders for the fortnight, not another member's", async () => {
+    it('puts the open questions to the caller once', async () => {
       const { row } = await q.askQuestion({ question: 'Who is at Hillside?', candidate: 'Juno attends Hillside' })
-      const soon = new Date(now.getTime() + 2 * 86_400_000)
-      await q.addAutomation({ memberId: ctx.member!.id, label: 'bins', cronExpr: '0 19 * * 1', instruction: 'i', nextRunAt: soon })
-      await q.addAutomation({ memberId: ctx.member!.id, label: 'watch', cronExpr: '0 8 * * *', instruction: 'i', nextRunAt: soon, repeat: 'until' })
-      const paused = await q.addAutomation({ memberId: ctx.member!.id, label: 'paused', cronExpr: '0 8 * * *', instruction: 'i', nextRunAt: soon })
-      await q.setAutomationEnabled(paused.id, false)
-      await q.addAutomation({ memberId: ctx.member!.id, label: 'next month', cronExpr: '0 8 * * *', instruction: 'i', nextRunAt: new Date(now.getTime() + 40 * 86_400_000) })
-      const ada = await q.saveMember({ name: 'Ada', email: 'ada@hearth.example', allowed: true, isAdmin: false })
-      await q.addAutomation({ memberId: ada.id, label: 'theirs', cronExpr: '0 8 * * *', instruction: 'i', nextRunAt: soon })
 
       const brief = await gatherBrief(ctx, async () => ({}))
       expect(brief.data.questions).toEqual([{ id: row.id, question: 'Who is at Hillside?' }])
-      expect((brief.data.coming as { reminders: { label: string }[] }).reminders.map((r) => r.label)).toEqual(['bins'])
       // Asked once: the next brief does not ask again, though Home still carries it.
       expect((await q.unaskedQuestions()).length).toBe(0)
       expect((await q.openQuestions()).length).toBe(1)
       expect((await gatherBrief(ctx, async () => ({}))).data).not.toHaveProperty('questions')
     })
 
-    it('words a reminder today by its time, and one later by its day as well', async () => {
-      const today = await remindersBetween(ctx.member!.id, new Date(localToUtc(day).getTime()), horizon)
-      expect(today).toEqual([])
-      const at = localToUtc(`${dayAfter(day)}T19:00`)
-      await q.addAutomation({ memberId: ctx.member!.id, label: 'bins', cronExpr: '0 19 * * *', instruction: 'i', nextRunAt: at })
-      const morning = localToUtc(`${dayAfter(day)}T06:00`)
-      expect(await remindersBetween(ctx.member!.id, morning, horizon)).toEqual([{ label: 'bins', at: '7:00 pm', date: dayAfter(day) }])
-      const [ahead] = await remindersBetween(ctx.member!.id, localToUtc(`${day}T06:00`), horizon)
-      expect(ahead.at).toMatch(/7:00 pm$/)
-      expect(ahead.at).not.toBe('7:00 pm')
-    })
-
-    it('goes on without the questions or the reminders when either cannot be read', async () => {
-      await client.exec('drop table memory_questions cascade; drop table automations cascade')
+    it('goes on without the questions when they cannot be read', async () => {
+      await client.exec('drop table memory_questions cascade')
       const brief = await gatherBrief(ctx, async () => ({}))
       expect(brief.data).not.toHaveProperty('questions')
-      expect(brief.data).not.toHaveProperty('reminders')
       expect(brief.empty).toBe(true)
     })
 
-    it('leaves out a proposals lookup that fails, and reminders for a caller with no member behind them', async () => {
+    it('leaves out a proposals lookup that fails', async () => {
       const run = async (name: string) => {
         if (name === 'list_event_proposals') throw new Error('proposals down')
         return {}
       }
       const brief = await gatherBrief({ ...ctx, member: null }, run)
       expect(brief.data).not.toHaveProperty('proposals')
-      expect(brief.data).not.toHaveProperty('reminders')
       expect(brief.problems).toEqual([])
     })
   })

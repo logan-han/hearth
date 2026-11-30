@@ -5,11 +5,6 @@ import * as ps from './providers/pocketsmith'
 import * as notion from './providers/notion'
 import * as jira from './providers/jira'
 import * as weather from './providers/weather'
-import { describeChain } from './model'
-import { chainHealth, type ChainHealth } from './model-events'
-import { getSetting } from './db/queries'
-import { schedulerPulse, tickCadence, onGrid, nextTickOnOrAfter, describeGrid, type TickGrid } from './scheduler'
-import { roleInBrief } from './helpers'
 
 export type Stats = Awaited<ReturnType<typeof gatherStats>>
 export type FamilyStats = Awaited<ReturnType<typeof gatherFamilyStats>>
@@ -31,7 +26,7 @@ const LIVE_PROPOSAL = sql`p.status = 'pending' and p.ends_at > now() and not exi
 
 export async function gatherStats(month?: string) {
   const view = monthView(month, ctxNow())
-  const [counts, byDay, models, keyRows, upcoming, automations, listRows, monthEvents, health, lastTickAt, prevTickAt] = await Promise.all([
+  const [counts, byDay, keyRows, upcoming, listRows, monthEvents] = await Promise.all([
     db().execute(sql`
       select
         (select count(*) from members where allowed) as members,
@@ -42,27 +37,13 @@ export async function gatherStats(month?: string) {
         (select count(*) from memories where invalidated_at is null) as memories,
         (select count(*) from event_proposals p where ${LIVE_PROPOSAL}) as proposals
     `),
-    // What was changed each day of the fortnight, and how it was asked for:
-    // through an MCP client, on Home, or by a scheduled job.
+    // How much was changed each day of the fortnight, through MCP clients and on Home.
     db().execute(sql`
-      select to_char(created_at at time zone ${timezone()}, 'YYYY-MM-DD') as day,
-             count(*) filter (where via = 'mcp') as mcp,
-             count(*) filter (where via = 'web') as web,
-             count(*) filter (where via = 'watcher') as scheduled
+      select to_char(created_at at time zone ${timezone()}, 'YYYY-MM-DD') as day, count(*) as changes
       from activity
       where created_at > now() - interval '14 days'
       group by 1 order by 1
     `),
-    // Which model actually ran the scheduled jobs, which is how the fallback
-    // chain is judged, read from the chain's own record for the month. That
-    // record is a diagnostic, like the chain's health below, so a table that
-    // cannot be read leaves the shares empty rather than taking the page down.
-    db().execute(sql`
-      select slot as model, count(*) as n
-      from model_events where outcome = 'answered' and purpose = 'hearth.watcher'
-        and created_at > now() - interval '30 days'
-      group by 1 order by 2 desc limit 8
-    `).catch(() => ({ rows: [] as Row[] })),
     // Every key out there, whose it is and when it was last used: the keys
     // themselves are not kept, so this is what an admin can judge a stale one by.
     db().execute(sql`
@@ -75,29 +56,17 @@ export async function gatherStats(month?: string) {
       where not cancelled and ends_at > now() order by starts_at limit 6
     `),
     db().execute(sql`
-      select a.id, a.label, a.cron_expr, a.enabled, a.next_run_at, a.last_run_at, m.name as owner
-      from automations a left join members m on m.id = a.member_id
-      order by a.enabled desc, a.next_run_at
-    `),
-    db().execute(sql`
       select l.name, count(i.id) filter (where not i.done) as open, count(i.id) as total
       from lists l left join list_items i on i.list_id = l.id
       group by l.name order by l.name
     `),
     eventsInView(view),
-    // Both are diagnostics; a hiccup reading them must not take the page down.
-    chainHealth(7).catch((): ChainHealth | null => null),
-    getSetting('last_tick_at').catch((): string | null => null),
-    getSetting('prev_tick_at').catch((): string | null => null),
   ])
 
   const c = one(counts)
-  const grid = tickCadence(lastTickAt, prevTickAt)
   return {
     timezone: timezone(),
     calendar: buildMonth(view, rows(monthEvents)),
-    chainHealth: health,
-    scheduler: { ...schedulerPulse(lastTickAt, prevTickAt, ctxNow()), grid: grid ? describeGrid(grid) : null },
     totals: {
       members: n(c.members),
       admins: n(c.admins),
@@ -107,10 +76,7 @@ export async function gatherStats(month?: string) {
       memories: n(c.memories),
       proposals: n(c.proposals),
     },
-    activity: fortnight(
-      rows(byDay).map((r) => ({ day: String(r.day), mcp: n(r.mcp), web: n(r.web), scheduled: n(r.scheduled) })),
-    ),
-    models: rows(models).map((r) => ({ model: String(r.model), count: n(r.n) })),
+    activity: fortnight(rows(byDay).map((r) => ({ day: String(r.day), changes: n(r.changes) }))),
     keys: rows(keyRows).map((r) => ({
       id: n(r.id),
       label: String(r.label),
@@ -123,68 +89,43 @@ export async function gatherStats(month?: string) {
       when: whenText(r),
       allDay: Boolean(r.all_day),
     })),
-    automations: rows(automations).map((r) => ({
-      id: n(r.id),
-      label: String(r.label),
-      cron: String(r.cron_expr),
-      enabled: Boolean(r.enabled),
-      owner: r.owner ? String(r.owner) : null,
-      ...timing(grid, r),
-      lastRun: r.last_run_at ? formatLocal(new Date(r.last_run_at as string)) : null,
-    })),
     lists: rows(listRows).map((r) => ({ name: String(r.name), open: n(r.open), total: n(r.total) })),
-    // Whether each integration is live, keyed by the settings group it is
-    // configured in, so the dot sits beside the key that drives it. Each note
-    // says what kind of data arrives, not how it is configured.
-    connected: [
-      {
-        group: 'Money',
-        items: [
-          { name: 'PocketSmith', on: ps.pocketsmithConfigured(), note: 'transactions, spending and budgets' },
-        ],
-      },
-      {
-        group: 'Tasks',
-        items: [{ name: 'Jira', on: jira.jiraConfigured(), note: 'tasks and tickets' }],
-      },
-      {
-        group: 'Notes',
-        items: [{ name: 'Notion', on: notion.notionConfigured(), note: 'pages and databases' }],
-      },
-      {
-        group: 'Web search',
-        items: [{ name: 'Tavily', on: Boolean(process.env.TAVILY_API_KEY), note: 'news, hours, prices' }],
-      },
-      {
-        group: 'Weather',
-        items: [{ name: 'OpenWeatherMap', on: weather.weatherConfigured(), note: 'conditions and forecasts' }],
-      },
-      {
-        group: 'Scheduler',
-        items: [{ name: 'QStash', on: Boolean(process.env.QSTASH_CURRENT_SIGNING_KEY), note: 'runs reminders and scheduled jobs' }],
-      },
-    ],
-    chain: describeChain(),
   }
 }
 
 /**
- * When an automation is due and, when that is not on a tick, when it will
- * really run: an automation fires at the first tick on or after its time.
- * Before the scheduler has shown its cadence nothing can be said, so nothing is.
+ * Whether each integration is live, keyed by the settings group it is
+ * configured in, so the dot sits beside the key that drives it. Each note
+ * says what kind of data arrives, not how it is configured.
  */
-function timing(grid: TickGrid | null, r: Row) {
-  if (!r.enabled) return { nextRun: null, offGrid: false, runsAt: null }
-  const due = new Date(r.next_run_at as string)
-  const offGrid = grid ? !onGrid(grid, due) : false
-  return {
-    nextRun: formatLocal(due),
-    offGrid,
-    runsAt: offGrid && grid ? formatLocal(nextTickOnOrAfter(grid, due)) : null,
-  }
+export function integrations() {
+  return [
+    {
+      group: 'Money',
+      items: [
+        { name: 'PocketSmith', on: ps.pocketsmithConfigured(), note: 'transactions, spending and budgets' },
+      ],
+    },
+    {
+      group: 'Tasks',
+      items: [{ name: 'Jira', on: jira.jiraConfigured(), note: 'tasks and tickets' }],
+    },
+    {
+      group: 'Notes',
+      items: [{ name: 'Notion', on: notion.notionConfigured(), note: 'pages and databases' }],
+    },
+    {
+      group: 'Web search',
+      items: [{ name: 'Tavily', on: Boolean(process.env.TAVILY_API_KEY), note: 'news, hours, prices' }],
+    },
+    {
+      group: 'Weather',
+      items: [{ name: 'OpenWeatherMap', on: weather.weatherConfigured(), note: 'conditions and forecasts' }],
+    },
+  ]
 }
 
-type DayCount = { day: string; mcp: number; web: number; scheduled: number }
+type DayCount = { day: string; changes: number }
 
 /** Fourteen days, oldest first, with quiet days present as zeroes. */
 function fortnight(found: DayCount[]): DayCount[] {
@@ -194,7 +135,7 @@ function fortnight(found: DayCount[]): DayCount[] {
   for (let i = 13; i >= 0; i--) {
     const at = new Date(today.getTime() - i * 86_400_000)
     const key = localDateKey(at)
-    out.push(byDay.get(key) ?? { day: key, mcp: 0, web: 0, scheduled: 0 })
+    out.push(byDay.get(key) ?? { day: key, changes: 0 })
   }
   return out
 }
@@ -205,18 +146,15 @@ const ACTIVITY_SHOWN = 15
 /** How many ticked items Home carries per list, the most recently added; the rest are a click away. */
 const TICKED_SHOWN = 10
 
-/** How many of the viewer's latest reports Home lists; list_reports reaches the rest. */
-const REPORTS_SHOWN = 10
-
 /**
  * What any recognised family member may see: the household's shared things,
- * and the viewer's own goals, reminders, reports, keys and record of
- * changes. No settings, no integration wiring, and nothing of another member's.
+ * and the viewer's own goals, keys and record of changes. No settings, no
+ * integration wiring, and nothing of another member's.
  */
 export async function gatherFamilyStats(month?: string, viewer?: number | null) {
   const view = monthView(month, ctxNow())
   const me = viewer ?? -1
-  const [counts, upcoming, automations, listRows, monthEvents, proposalRows, memoryRows, questionRows, lastTickAt, prevTickAt, activityRows, goalRows, helperRows, reportRows, keyRows] = await Promise.all([
+  const [counts, upcoming, listRows, monthEvents, proposalRows, memoryRows, questionRows, activityRows, goalRows, keyRows] = await Promise.all([
     db().execute(sql`
       select
         (select count(*) from family_events where not cancelled) as events,
@@ -226,13 +164,6 @@ export async function gatherFamilyStats(month?: string, viewer?: number | null) 
     db().execute(sql`
       select id, title, starts_at, all_day from family_events
       where not cancelled and ends_at > now() order by starts_at limit 6
-    `),
-    // Every one of the viewer's own: Home is where they pause or delete one
-    // from the web, and a paused one sorts last, so a cut-off would hide it.
-    db().execute(sql`
-      select id, label, cron_expr, enabled, next_run_at, repeat from automations
-      where member_id = ${me}
-      order by enabled desc, next_run_at
     `),
     // Every open item, but only the latest ticked ones: a weekly shop ticks
     // off over a thousand a year, and nothing prunes them unless asked to.
@@ -268,8 +199,6 @@ export async function gatherFamilyStats(month?: string, viewer?: number | null) 
       select id, question, candidate, created_at from memory_questions
       where settled_at is null order by id
     `),
-    getSetting('last_tick_at').catch((): string | null => null),
-    getSetting('prev_tick_at').catch((): string | null => null),
     // What was changed in the viewer's name lately: another member's record
     // (their goals, their calendar) is theirs to look back over.
     db().execute(sql`
@@ -285,14 +214,6 @@ export async function gatherFamilyStats(month?: string, viewer?: number | null) 
       from goals g
       where g.status = 'active' and g.member_id = ${me}
       order by g.target_date nulls last, g.id
-    `),
-    // The household's helpers, which anyone can hand a job to.
-    db().execute(sql`select id, name, role from helpers order by id`),
-    // What the viewer's scheduled jobs found, newest first.
-    db().execute(sql`
-      select id, label, helper, status, body, detail, created_at from automation_reports
-      where member_id = ${me}
-      order by created_at desc, id desc limit ${REPORTS_SHOWN}
     `),
     // The viewer's own MCP keys, never the keys themselves, which are not kept.
     db().execute(sql`
@@ -319,11 +240,8 @@ export async function gatherFamilyStats(month?: string, viewer?: number | null) 
     : []
 
   const c = one(counts)
-  const grid = tickCadence(lastTickAt, prevTickAt)
   return {
     timezone: timezone(),
-    // When reminders can fire at all, in words, once the scheduler has shown it.
-    scheduler: grid ? describeGrid(grid) : null,
     calendar: buildMonth(view, rows(monthEvents)),
     totals: { events: n(c.events), memories: n(c.memories), proposals: n(c.proposals) },
     upcoming: rows(upcoming).map((r) => ({
@@ -331,15 +249,6 @@ export async function gatherFamilyStats(month?: string, viewer?: number | null) 
       title: String(r.title),
       when: whenText(r),
       allDay: Boolean(r.all_day),
-    })),
-    automations: rows(automations).map((r) => ({
-      id: n(r.id),
-      label: String(r.label),
-      cron: String(r.cron_expr),
-      enabled: Boolean(r.enabled),
-      // A job that goes once it has run, or once it has found what it waits for.
-      repeat: r.repeat === 'once' || r.repeat === 'until' ? (r.repeat as 'once' | 'until') : null,
-      ...timing(grid, r),
     })),
     lists: [...lists.values()].map((l) => {
       const open = l.items.filter((i) => !i.done).length
@@ -366,7 +275,6 @@ export async function gatherFamilyStats(month?: string, viewer?: number | null) 
       candidate: String(r.candidate),
       since: formatLocalDate(new Date(r.created_at as string)),
     })),
-    helpers: rows(helperRows).map((r) => ({ id: n(r.id), name: String(r.name), role: roleInBrief(String(r.role)) })),
     goals: rows(goalRows).map((r) => {
       const steps = stepRows.filter((i) => n(i.goal_id) === n(r.id)).map((i) => ({ id: n(i.id), content: String(i.content), done: Boolean(i.done) }))
       const target = r.target_date ? String(r.target_date) : null
@@ -385,15 +293,6 @@ export async function gatherFamilyStats(month?: string, viewer?: number | null) 
       id: n(r.id),
       summary: String(r.summary),
       how: r.via === 'watcher' ? 'by a scheduled job' : r.via === 'web' ? 'on Home' : 'through an MCP client',
-      when: formatLocal(new Date(r.created_at as string)),
-    })),
-    reports: rows(reportRows).map((r) => ({
-      id: n(r.id),
-      label: String(r.label),
-      helper: r.helper ? String(r.helper) : null,
-      status: String(r.status) as 'ready' | 'held' | 'problem',
-      body: String(r.body),
-      detail: r.detail ? String(r.detail) : null,
       when: formatLocal(new Date(r.created_at as string)),
     })),
     keys: rows(keyRows).map((r) => ({

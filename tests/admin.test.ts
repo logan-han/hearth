@@ -8,7 +8,7 @@ vi.mock('next/headers', async () => ({ cookies: (await import('./helpers/next-he
 
 const {
   MANAGED_KEYS, isManaged, isSecretShaped, setSecret, clearSecret, listSettings,
-  hydrateSecrets, resetHydration, recheckSecrets, readSecret,
+  hydrateSecrets, resetHydration,
 } = await import('@/lib/settings')
 const { createSession, readSession, destroySession, resolveRole, requireAdmin, requireMember } = await import('@/lib/auth/session')
 
@@ -32,13 +32,21 @@ afterEach(async () => closeDb(client))
 describe('the managed-key allowlist', () => {
   it('accepts only known settings', () => {
     expect(isManaged('TAVILY_API_KEY')).toBe(true)
-    expect(isManaged('LANGUAGE')).toBe(true)
+    expect(isManaged('TIMEZONE')).toBe(true)
     expect(isManaged('UNITS')).toBe(true)
-    expect(isManaged('ASSISTANT_NAME')).toBe(true)
   })
 
   it('has nothing left of the chat bot or its manner', () => {
     for (const gone of ['TELEGRAM_BOT_TOKEN', 'TELEGRAM_WEBHOOK_SECRET', 'ALLOWED_TELEGRAM_IDS', 'AMBIENT_MODE', 'ASSISTANT_PERSONA']) {
+      expect(isManaged(gone), gone).toBe(false)
+    }
+  })
+
+  it('has nothing left of the scheduled jobs, their models or the scheduler', () => {
+    for (const gone of [
+      'LLM_ORDER', 'GEMINI_API_KEY', 'GEMINI_MODEL', 'OPENROUTER_API_KEY', 'OPENROUTER_MODEL', 'LLM_BASE_URL', 'LLM_API_KEY', 'LLM_MODEL',
+      'QSTASH_CURRENT_SIGNING_KEY', 'QSTASH_NEXT_SIGNING_KEY', 'TICK_SECRET', 'LANGUAGE', 'ASSISTANT_NAME',
+    ]) {
       expect(isManaged(gone), gone).toBe(false)
     }
   })
@@ -50,12 +58,12 @@ describe('the managed-key allowlist', () => {
   })
 
   it('classifies credentials as secret and plain settings as not', () => {
-    expect(isSecretShaped('OPENROUTER_API_KEY')).toBe(true)
+    expect(isSecretShaped('TAVILY_API_KEY')).toBe(true)
     expect(isSecretShaped('NOTION_TOKEN')).toBe(true)
-    expect(isSecretShaped('QSTASH_CURRENT_SIGNING_KEY')).toBe(true)
-    expect(isSecretShaped('GEMINI_MODEL')).toBe(false)
+    expect(isSecretShaped('JIRA_API_TOKEN')).toBe(true)
     expect(isSecretShaped('JIRA_PROJECT_KEY')).toBe(false)
-    expect(isSecretShaped('ASSISTANT_NAME')).toBe(false)
+    expect(isSecretShaped('TIMEZONE')).toBe(false)
+    expect(isSecretShaped('UNITS')).toBe(false)
   })
 
   it('never lets TOKEN_ENC_KEY be managed, since it decrypts the rest', () => {
@@ -83,59 +91,42 @@ describe('storing settings', () => {
   })
 
   it('owns a key once it holds a row, whatever the environment says', async () => {
-    process.env.GEMINI_MODEL = 'from-env'
-    await setSecret('GEMINI_MODEL', 'from-dashboard', 'rowan@hearth.example')
+    process.env.JIRA_PROJECT_KEY = 'from-env'
+    await setSecret('JIRA_PROJECT_KEY', 'from-dashboard', 'rowan@hearth.example')
     resetHydration()
     await hydrateSecrets()
-    expect(process.env.GEMINI_MODEL).toBe('from-dashboard')
+    expect(process.env.JIRA_PROJECT_KEY).toBe('from-dashboard')
   })
 
   it('seeds a key from the environment on first sight, then never reads the env var again', async () => {
-    process.env.GEMINI_MODEL = 'from-env'
+    process.env.JIRA_PROJECT_KEY = 'from-env'
     await hydrateSecrets()
-    const seeded = (await listSettings()).find((s) => s.key === 'GEMINI_MODEL')!
+    const seeded = (await listSettings()).find((s) => s.key === 'JIRA_PROJECT_KEY')!
     expect(seeded.value).toBe('from-env')
     expect(seeded.origin).toBe('environment')
 
     // The operator changes the env var and redeploys: the store's value stays.
-    process.env.GEMINI_MODEL = 'changed-in-env'
+    process.env.JIRA_PROJECT_KEY = 'changed-in-env'
     resetHydration()
     await hydrateSecrets()
-    expect(process.env.GEMINI_MODEL).toBe('from-env')
+    expect(process.env.JIRA_PROJECT_KEY).toBe('from-env')
     expect(JSON.stringify(await listSettings())).not.toContain('changed-in-env')
   })
 
   it('removing a setting unsets it for good, even when the environment still has a value', async () => {
-    process.env.GEMINI_MODEL = 'from-env'
-    await setSecret('GEMINI_MODEL', 'x', 'rowan@hearth.example')
-    await clearSecret('GEMINI_MODEL', 'rowan@hearth.example')
-    expect(process.env.GEMINI_MODEL).toBeUndefined()
+    process.env.JIRA_PROJECT_KEY = 'from-env'
+    await setSecret('JIRA_PROJECT_KEY', 'x', 'rowan@hearth.example')
+    await clearSecret('JIRA_PROJECT_KEY', 'rowan@hearth.example')
+    expect(process.env.JIRA_PROJECT_KEY).toBeUndefined()
 
     // A cold start still carries the env var; the empty row keeps it out.
-    process.env.GEMINI_MODEL = 'from-env'
+    process.env.JIRA_PROJECT_KEY = 'from-env'
     resetHydration()
     await hydrateSecrets()
-    expect(process.env.GEMINI_MODEL).toBeUndefined()
-    const shown = (await listSettings()).find((s) => s.key === 'GEMINI_MODEL')!
+    expect(process.env.JIRA_PROJECT_KEY).toBeUndefined()
+    const shown = (await listSettings()).find((s) => s.key === 'JIRA_PROJECT_KEY')!
     expect(shown.set).toBe(false)
     expect(shown.origin).toBeNull()
-  })
-
-  it('reads one setting back for a script without seeding or applying anything', async () => {
-    await setSecret('OPENROUTER_API_KEY', 'sk-or-stored', 'rowan@hearth.example')
-    delete process.env.OPENROUTER_API_KEY
-    expect(await readSecret('OPENROUTER_API_KEY')).toBe('sk-or-stored')
-    expect(process.env.OPENROUTER_API_KEY).toBeUndefined()
-
-    // The script's own .env.local is not the deployment's: nothing is imported from it.
-    process.env.GEMINI_API_KEY = 'from-env-local'
-    expect(await readSecret('GEMINI_API_KEY')).toBeNull()
-    const { db } = await import('@/lib/db')
-    const { secrets } = await import('@/lib/db/schema')
-    expect((await db().select().from(secrets)).map((r) => r.key)).toEqual(['OPENROUTER_API_KEY'])
-
-    await clearSecret('OPENROUTER_API_KEY', 'rowan@hearth.example')
-    expect(await readSecret('OPENROUTER_API_KEY')).toBeNull()
   })
 
   it('updating twice keeps one row and the newer value', async () => {
@@ -149,17 +140,17 @@ describe('storing settings', () => {
 
 describe('listSettings', () => {
   it('never returns a credential value to the browser', async () => {
-    await setSecret('OPENROUTER_API_KEY', 'sk-or-secret', 'rowan@hearth.example')
-    const shown = (await listSettings()).find((s) => s.key === 'OPENROUTER_API_KEY')!
+    await setSecret('TAVILY_API_KEY', 'sk-or-secret', 'rowan@hearth.example')
+    const shown = (await listSettings()).find((s) => s.key === 'TAVILY_API_KEY')!
     expect(shown.set).toBe(true)
     expect(shown.value).toBeNull()
     expect(JSON.stringify(await listSettings())).not.toContain('sk-or-secret')
   })
 
   it('does return plain settings, which are useful to see', async () => {
-    await setSecret('GEMINI_MODEL', 'gemini-3.5-flash-lite', 'rowan@hearth.example')
-    const shown = (await listSettings()).find((s) => s.key === 'GEMINI_MODEL')!
-    expect(shown.value).toBe('gemini-3.5-flash-lite')
+    await setSecret('JIRA_PROJECT_KEY', 'HTL', 'rowan@hearth.example')
+    const shown = (await listSettings()).find((s) => s.key === 'JIRA_PROJECT_KEY')!
+    expect(shown.value).toBe('HTL')
   })
 
   it('says where each value came from', async () => {
@@ -208,72 +199,18 @@ describe('hydration is resilient', () => {
     expect(reads).toBe(2)
   })
 
-  it('reads the store for a caller it would turn away at most once an hour', async () => {
-    const { __setDb } = await import('@/lib/db')
-    let reads = 0
-    __setDb({
-      select: () => {
-        reads++
-        return { from: async () => [] }
-      },
-    })
-    const start = Date.now()
-    const clock = vi.spyOn(Date, 'now').mockReturnValue(start)
-    // A fresh instance holds nothing yet, so its first look is not counted.
-    expect(await recheckSecrets()).toBe(true)
-    expect(await recheckSecrets()).toBe(true)
-    clock.mockReturnValue(start + 59 * 60_000)
-    expect(await recheckSecrets()).toBe(false)
-    expect(reads).toBe(2)
-    clock.mockReturnValue(start + 60 * 60_000)
-    expect(await recheckSecrets()).toBe(true)
-    expect(reads).toBe(3)
-    clock.mockRestore()
-  })
-
-  it('shares a read under way with a caller it would turn away, and counts no read that failed', async () => {
-    const { __setDb } = await import('@/lib/db')
-    vi.spyOn(console, 'error').mockImplementation(() => {})
-    let reads = 0
-    let down = true
-    __setDb({
-      select: () => {
-        reads++
-        return {
-          from: async () => {
-            await new Promise((resolve) => setTimeout(resolve, 10))
-            if (down) throw new Error('no database')
-            return []
-          },
-        }
-      },
-    })
-    // The database is down: each refusal still gets its look, as nothing was learnt.
-    expect(await recheckSecrets()).toBe(true)
-    expect(await recheckSecrets()).toBe(true)
-    expect(reads).toBe(2)
-    down = false
-    // Callers arriving together share the one read.
-    expect(await Promise.all([recheckSecrets(), recheckSecrets(), recheckSecrets()])).toEqual([true, true, true])
-    expect(reads).toBe(3)
-    // That was this instance's first read that worked; the next starts the hour.
-    expect(await recheckSecrets()).toBe(true)
-    expect(await recheckSecrets()).toBe(false)
-    expect(reads).toBe(4)
-  })
-
   it('skips a row it cannot decrypt and keeps the rest', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
-    await setSecret('GEMINI_MODEL', 'kept', 'rowan@hearth.example')
+    await setSecret('JIRA_PROJECT_KEY', 'kept', 'rowan@hearth.example')
     const { db } = await import('@/lib/db')
     const { secrets } = await import('@/lib/db/schema')
     await db().insert(secrets).values({ key: 'TAVILY_API_KEY', value: 'not-really-encrypted', updatedBy: 'x' })
     delete process.env.TAVILY_API_KEY
-    delete process.env.GEMINI_MODEL
+    delete process.env.JIRA_PROJECT_KEY
     resetHydration()
     await hydrateSecrets()
     expect(process.env.TAVILY_API_KEY).toBeUndefined()
-    expect(process.env.GEMINI_MODEL).toBe('kept')
+    expect(process.env.JIRA_PROJECT_KEY).toBe('kept')
   })
 
   it('falls back to the environment when the database is unreachable', async () => {
@@ -285,12 +222,12 @@ describe('hydration is resilient', () => {
   })
 
   it('reads back the row another instance wrote while it was importing the same key, rather than its own', async () => {
-    process.env.GEMINI_MODEL = 'from-env'
+    process.env.JIRA_PROJECT_KEY = 'from-env'
     const { db } = await import('@/lib/db')
     const { secrets } = await import('@/lib/db/schema')
     const crypto = await import('@/lib/crypto')
     const encrypt = crypto.encrypt
-    const elsewhere = { key: 'GEMINI_MODEL', value: await encrypt('claimed-elsewhere'), updatedBy: 'other-instance' }
+    const elsewhere = { key: 'JIRA_PROJECT_KEY', value: await encrypt('claimed-elsewhere'), updatedBy: 'other-instance' }
     // The other instance's row lands while this one is still encrypting its import.
     vi.spyOn(crypto, 'encrypt').mockImplementationOnce(async (plain: string) => {
       await db().insert(secrets).values(elsewhere)
@@ -298,9 +235,9 @@ describe('hydration is resilient', () => {
     })
     const info = vi.spyOn(console, 'info').mockImplementation(() => {})
     await hydrateSecrets()
-    expect(info).not.toHaveBeenCalledWith(expect.stringContaining('GEMINI_MODEL imported'))
-    expect(process.env.GEMINI_MODEL).toBe('claimed-elsewhere')
-    const shown = (await listSettings()).find((s) => s.key === 'GEMINI_MODEL')!
+    expect(info).not.toHaveBeenCalledWith(expect.stringContaining('JIRA_PROJECT_KEY imported'))
+    expect(process.env.JIRA_PROJECT_KEY).toBe('claimed-elsewhere')
+    const shown = (await listSettings()).find((s) => s.key === 'JIRA_PROJECT_KEY')!
     expect(shown).toMatchObject({ set: true, origin: 'dashboard', updatedBy: 'other-instance' })
   })
 })

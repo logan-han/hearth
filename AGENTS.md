@@ -22,19 +22,19 @@ account; this is what to keep in mind while changing code.
   member: `ToolContext.member`, `via: 'mcp'`.
 - **Connecting a client by hand:**
   `claude mcp add --transport http hearth https://<deployment>/api/mcp --header "Authorization: Bearer <key>"`.
-- **What is whose.** Personal calendars, goals, automations, reports and activity are
-  per member; never read another member's. The family calendar, lists, facts,
-  proposals, helpers and routines are household-wide.
+- **What is whose.** Personal calendars, goals and activity are per member; never read
+  another member's. The family calendar, lists, facts, proposals and routines are
+  household-wide.
 - **The morning brief and money snapshot** are on-demand MCP reads (`morning_brief`,
   `money_snapshot` in `lib/tools/brief.ts`, gathered in `lib/brief.ts`), not scheduled posts.
 - **No mail.** Hearth reads and sends none, for Gmail or Outlook: members' clients reach
   their mail directly. A member's Google Calendar goes through Google's Calendar MCP server
   (`lib/providers/google-mcp.ts`), with a token from the agent OAuth client
   (`GOOGLE_AGENT_CLIENT_ID`); dashboard sign-in has a Google client of its own.
-- **Scheduled jobs** (`create_automation`, `hand_off`, goal check-ins) run on the hourly
-  tick (`app/api/tick/route.ts`) through the model chain with read-only tools, pass the
-  claim check and the keep-or-hold decision (`lib/agent.ts`), and end as rows in
-  `automation_reports` for their author. Nothing unattended may do what needs a yes.
+- **Nothing runs on a schedule but the daily tidy-up** (`app/api/tidy/route.ts`,
+  `vercel.json`): Vercel Cron calls it with `CRON_SECRET` as a bearer token, and it only
+  prunes old records and settles stale proposals. Hearth has no model of its own; any
+  thinking happens in the member's client.
 - **Every write tool** that changes something is recorded on its member's activity record
   by `instrument()` in `lib/tools/index.ts`; a result that changed nothing must say so
   (`already_proposed`, `skipped`, `status: 'needs_confirmation'`, ...).

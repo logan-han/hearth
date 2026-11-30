@@ -3,8 +3,7 @@ import { deadline } from '../deadline'
 /**
  * Google's own MCP server for one member's calendar. Google takes an AI
  * agent's Calendar calls only through it, never the REST API it sits on, and
- * Hearth's every call is an agent's: a member's MCP client or a scheduled
- * job's model asked for it.
+ * Hearth's every call is an agent's: a member's MCP client asked for it.
  */
 export const CALENDAR_MCP = 'https://calendarmcp.googleapis.com/mcp/v1'
 

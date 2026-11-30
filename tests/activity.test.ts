@@ -34,9 +34,6 @@ describe('describeWrite', () => {
     expect(describeWrite('check_off_list', { items: ['milk'] }, { list: 'shopping', ticked_off: ['2L milk'] })).toBe('ticked off 2L milk on the shopping list')
     expect(describeWrite('check_off_list', { items: ['milk'], undo: true }, { list: 'shopping', unticked: ['2L milk'] })).toBe('put 2L milk back on the shopping list')
     expect(describeWrite('remember', { fact: 'Bin night is Monday' }, {})).toBe('remembered "Bin night is Monday"')
-    expect(describeWrite('pause_automation', { id: 4, enabled: false }, {})).toBe('paused automation 4')
-    expect(describeWrite('pause_automation', { id: 4, enabled: true }, {})).toBe('resumed automation 4')
-    expect(describeWrite('create_automation', { label: 'bins' }, { next_run_local: 'Mon 2 Nov, 7:00 pm' })).toBe('set up "bins", first Mon 2 Nov, 7:00 pm')
     expect(describeWrite('answer_question', { id: 2 }, { kept: 'Ada is in year 4' })).toBe('kept "Ada is in year 4"')
     expect(describeWrite('answer_question', { id: 2 }, { dismissed: 2 })).toBe('settled question 2')
   })
@@ -69,9 +66,6 @@ describe('describeWrite', () => {
       ['jira_update_issue', { key: 'HTL-1' }, {}, 'changed HTL-1 on the board'],
       ['jira_move_issue', { key: 'HTL-1', status: 'Done' }, {}, 'moved HTL-1 to Done'],
       ['jira_comment', { key: 'HTL-1' }, {}, 'commented on HTL-1'],
-      ['create_automation', { label: 'bins' }, {}, 'set up "bins"'],
-      ['delete_automation', { id: 5 }, {}, 'deleted automation 5'],
-      ['create_helper', { name: 'Chef' }, {}, 'added the helper Chef'],
       ['save_routine', { name: 'Bins' }, {}, 'kept the routine "Bins"'],
       ['delete_routine', { name: 'Bins' }, {}, 'forgot the routine "Bins"'],
     ]
@@ -122,12 +116,12 @@ describe('the activity log', () => {
     ])
   })
 
-  it('says how a run came to be: a scheduled job, a client, a click on Home', async () => {
-    await call(buildTools({ ...ctx, via: 'watcher' }), 'add_to_list', { items: ['bread'], list: 'shopping' })
+  it('says how a change came to be: a client, or a click on Home', async () => {
+    await call(buildTools({ ...ctx, via: 'web' }), 'add_to_list', { items: ['bread'], list: 'shopping' })
     await call(buildTools({ ...ctx, via: undefined }), 'add_to_list', { items: ['jam'], list: 'shopping' })
     const rows = await q.recentActivity({ memberId: ctx.member!.id })
     // A call that does not say how is an MCP client's, the only other way in.
-    expect(rows.map((r) => [r.summary, r.via])).toEqual([['added jam to the shopping list', 'mcp'], ['added bread to the shopping list', 'watcher']])
+    expect(rows.map((r) => [r.summary, r.via])).toEqual([['added jam to the shopping list', 'mcp'], ['added bread to the shopping list', 'web']])
   })
 
   it("files what a member's client changed on their own record, and shows it to them alone", async () => {
@@ -152,7 +146,7 @@ describe('the activity log', () => {
   })
 
   it('records directly too, with no member, and every member\'s record together for the admin pages', async () => {
-    await noteActivity({ memberId: null, via: 'watcher', tool: 'remember', input: { fact: 'Ada is 8' }, result: {} })
+    await noteActivity({ memberId: null, via: 'mcp', tool: 'remember', input: { fact: 'Ada is 8' }, result: {} })
     await noteActivity({ memberId: ctx.member!.id, via: 'web', tool: 'forget', input: { id: 2 }, result: {} })
     const all = await q.recentActivity()
     expect(all.map((r) => [r.summary, r.who])).toEqual([['forgot fact 2', 'Rowan'], ['remembered "Ada is 8"', null]])
@@ -199,7 +193,8 @@ describe('Home lists what changed lately', () => {
     await noteActivity({ memberId: ctx.member!.id, via: 'mcp', tool: 'add_to_list', input: { items: ['milk'] }, result: {} })
     await noteActivity({ memberId: other.id, via: 'mcp', tool: 'remember', input: { fact: 'Private' }, result: {} })
     await noteActivity({ memberId: ctx.member!.id, via: 'web', tool: 'remember', input: { fact: 'mine' }, result: {} })
-    await noteActivity({ memberId: ctx.member!.id, via: 'watcher', tool: 'add_to_list', input: { items: ['bread'] }, result: {} })
+    // A change one of their scheduled jobs made reads as such until it ages out.
+    await q.recordActivity({ memberId: ctx.member!.id, via: 'watcher', tool: 'add_to_list', summary: 'added bread to the shopping list' })
 
     const rowan = await gatherFamilyStats(undefined, ctx.member!.id)
     expect(rowan.activity.map((a) => [a.summary, a.how])).toEqual([

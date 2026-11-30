@@ -8,10 +8,8 @@ import type { ToolContext } from './context'
  * Routines are how the household teaches Hearth something once: "the Sunday
  * reset", "getting ready for a school term". After doing it once, a member
  * says to keep it, and the steps are written down as instructions; from then
- * on the routine's name is enough, from an MCP client or on a schedule.
- * Running one hands the steps back to the caller, which carries them out with
- * whatever tools it has: a scheduled run reads and proposes, and leaves to a
- * person anything that would need their yes.
+ * on the routine's name is enough. Running one hands the steps back to the
+ * caller, which carries them out with whatever tools it has.
  */
 
 const MAX_STEPS = 20
@@ -40,7 +38,7 @@ export function routineTools(ctx: ToolContext) {
           routine: row.name,
           steps: numbered(row.steps),
           ...(replaced ? { replaced: true } : {}),
-          note: `Run it by name any time ("do the ${row.name}"), or on a schedule with create_automation.`,
+          note: `Run it by name any time ("do the ${row.name}").`,
         }
       },
     }),

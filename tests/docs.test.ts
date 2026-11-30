@@ -32,13 +32,27 @@ const example = new Map(
 const PLATFORM = /^(NODE_ENV|NEXT_RUNTIME|VERCEL_\w+)$/
 
 /** The dashboard settings .env.example fills in on purpose, as their starting values. */
-const STARTING_VALUES: readonly string[] = ['GEMINI_MODEL', 'OPENROUTER_MODEL', 'TIMEZONE', 'LANGUAGE', 'UNITS']
+const STARTING_VALUES: readonly string[] = ['TIMEZONE', 'UNITS']
+
+/** Every file of code, scripts and configuration the deployment runs or is built from. */
+const codeAndConfig = () => [
+  ...['lib', 'app', 'scripts'].flatMap((dir) => sourceFiles(join(root, dir))),
+  ...['drizzle.config.ts', 'next.config.ts', 'vercel.json', '.env.example', 'AGENTS.md', 'package.json'].map((f) => join(root, f)),
+]
+
+/** The lines of these files that match, with where each is. */
+const linesMatching = (files: string[], pattern: RegExp) =>
+  files.flatMap((file) =>
+    readFileSync(file, 'utf8')
+      .split('\n')
+      .map((line, i) => ({ file: file.slice(root.length), line: i + 1, text: line.trim() }))
+      .filter((l) => pattern.test(l.text)),
+  )
 
 describe('.env.example', () => {
   it('names every variable the code reads', () => {
     const sources = [
-      ...['lib', 'app', 'scripts', 'evals'].flatMap((dir) => sourceFiles(join(root, dir))),
-      join(root, 'instrumentation.ts'),
+      ...['lib', 'app', 'scripts'].flatMap((dir) => sourceFiles(join(root, dir))),
       join(root, 'drizzle.config.ts'),
     ]
     const read = new Set<string>()
@@ -86,42 +100,37 @@ describe('the README', () => {
   })
 })
 
-describe('where the docs send an admin', () => {
-  const readme = readFileSync(join(root, 'README.md'), 'utf8')
-  const env = readFileSync(join(root, '.env.example'), 'utf8')
-  const renders = (page: string | undefined, form: string) =>
-    Boolean(page) && new RegExp(`<${form}\\b`).test(readFileSync(join(root, 'app', page!.toLowerCase(), 'page.tsx'), 'utf8'))
-
-  it('names the page that reorders the chain', () => {
-    // ChainForm is the one control that writes the order.
-    expect(readFileSync(join(root, 'app/chain-form.tsx'), 'utf8')).toContain("key: 'LLM_ORDER'")
-    expect(renders(/Also set on (\w+)\b[^\n]*\n(?:#[^\n]*\n)*LLM_ORDER=/.exec(env)?.[1], 'ChainForm')).toBe(true)
-    expect(renders(/`LLM_ORDER`\s+and\s+is\s+editable\s+from\s+\*\*(\w+)\*\*/.exec(readme)?.[1], 'ChainForm')).toBe(true)
-  })
-})
-
 describe('a household with no chat', () => {
   // The Telegram bot is gone, and nothing it needed may be left behind: not a
   // token, a webhook, a chat id to post to, or a dependency.
   const CHAT_ERA = /\b(?:telegram|grammy|botfather|webhook)\b|chat[ _]?id/i
 
   it('names nothing of the chat in code, scripts, settings or docs', () => {
-    const files = [
-      ...['lib', 'app', 'scripts', 'evals'].flatMap((dir) => sourceFiles(join(root, dir))),
-      ...['instrumentation.ts', 'drizzle.config.ts', '.env.example', 'AGENTS.md', 'package.json'].map((f) => join(root, f)),
-    ]
-    const found = files.flatMap((file) =>
-      readFileSync(file, 'utf8')
-        .split('\n')
-        .map((line, i) => ({ file: file.slice(root.length), line: i + 1, text: line.trim() }))
-        .filter((l) => CHAT_ERA.test(l.text)),
-    )
-    expect(found).toEqual([])
+    expect(linesMatching(codeAndConfig(), CHAT_ERA)).toEqual([])
   })
 
   it('leaves only the dated removal note in the README', () => {
     const readme = readFileSync(join(root, 'README.md'), 'utf8')
     const lines = readme.split('\n').filter((line) => CHAT_ERA.test(line))
     expect(lines).toEqual([expect.stringMatching(/Telegram was removed on \d{1,2} \w+ \d{4}/)])
+  })
+})
+
+describe('a household with no scheduled jobs', () => {
+  // Hearth runs nothing on a schedule but the daily tidy-up, so nothing that
+  // set a job up, ran it, traced it or read back what it found may be left:
+  // not a tool, a setting, a model provider, the scheduler or a dependency.
+  const SCHEDULER_ERA = /\b(?:qstash|upstash|langfuse|openrouter|opentelemetry|croner|create_automation|list_automations|pause_automation|delete_automation|list_reports|hand_off|create_helper|tick_secret|llm_order)\b|\/api\/tick\b/i
+
+  it('names nothing of them in code, scripts, settings or docs', () => {
+    expect(linesMatching(codeAndConfig(), SCHEDULER_ERA)).toEqual([])
+  })
+
+  it('leaves them only in the dated removal note in the README', () => {
+    const readme = readFileSync(join(root, 'README.md'), 'utf8')
+    const lines = readme.split('\n').filter((line) => SCHEDULER_ERA.test(line))
+    expect(lines.length).toBeGreaterThan(0)
+    expect(lines.filter((line) => !line.startsWith('>'))).toEqual([])
+    expect(readme).toMatch(/Scheduled jobs were removed on \d{1,2} \w+ \d{4}/)
   })
 })

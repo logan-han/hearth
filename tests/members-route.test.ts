@@ -207,21 +207,13 @@ describe('adding and editing a member', () => {
 describe('removing a member', () => {
   beforeEach(asAdmin)
 
-  it('removes an ordinary member, their keys, links and drafts with them', async () => {
+  it('removes an ordinary member, and their keys with them', async () => {
     await post({ name: 'Ada', email: 'ada@hearth.example' })
     const ada = (await byEmail('ada@hearth.example'))!
     const { key } = await q.issueMcpKey(ada.id, 'Laptop')
     expect((await del(ada.id)).status).toBe(200)
     expect(await q.memberById(ada.id)).toBeUndefined()
     expect(await q.memberByMcpKey(key)).toBeNull()
-  })
-
-  it('pauses their scheduled jobs before the row that says whose they are goes', async () => {
-    await post({ name: 'Ada', email: 'ada@hearth.example' })
-    const ada = (await byEmail('ada@hearth.example'))!
-    const job = await q.addAutomation({ memberId: ada.id, label: 'Bins', cronExpr: '0 19 * * 1', instruction: 'Remind', nextRunAt: new Date() })
-    await del(ada.id)
-    expect(await q.getAutomation(job.id)).toMatchObject({ enabled: false, memberId: null })
   })
 
   it('404s on someone it has never seen', async () => {

@@ -2,22 +2,13 @@
 
 import { useEffect, useState } from 'react'
 import type { SettingView } from '@/lib/settings'
-import { ModelPicker, providerFor } from './model-picker'
 
 export type GroupStatus = { group: string; items: { name: string; on: boolean; note: string }[] }
 
 /**
- * Removing one of these stops something at once, and a credential is never
- * shown back here to be put again, so a Remove beside Change asks first.
- */
-const REMOVE_WARNINGS: Record<string, string> = {
-  QSTASH_CURRENT_SIGNING_KEY: 'Remove the QStash signing key? Reminders and scheduled jobs stop running until it is saved again.',
-}
-
-/**
  * A group in one line: how many of its keys are set, and the values that are
- * safe to show (models, toggles, choices, plain text). Nothing set at all is
- * simply "not set up".
+ * safe to show (toggles, choices, plain text). Nothing set at all is simply
+ * "not set up".
  */
 export function summarise(rows: SettingView[]): string {
   if (!rows.some((r) => r.set)) return 'not set up'
@@ -26,9 +17,7 @@ export function summarise(rows: SettingView[]): string {
   if (keys.length) parts.push(`${keys.filter((r) => r.set).length} of ${keys.length} ${keys.length === 1 ? 'key' : 'keys'} set`)
   for (const r of rows) {
     if (r.secret) continue
-    if (providerFor(r.key)) {
-      if (r.value) parts.push(r.value.split(',').map((m) => m.trim()).filter(Boolean).join(', '))
-    } else if (r.toggle) {
+    if (r.toggle) {
       parts.push(`${r.label.toLowerCase()} ${(r.value ?? '').toLowerCase() === 'on' ? 'on' : 'off'}`)
     } else if (r.value) {
       parts.push(r.value)
@@ -40,13 +29,10 @@ export function summarise(rows: SettingView[]): string {
 export function SettingsForm({
   initial,
   groups,
-  notes,
   status,
 }: {
   initial: SettingView[]
   groups: readonly string[]
-  /** A word about the group as a whole, shown once above its settings. */
-  notes: Readonly<Partial<Record<string, string>>>
   /** Live integration state, shown under the group whose keys drive it. */
   status?: GroupStatus[]
 }) {
@@ -100,13 +86,10 @@ export function SettingsForm({
     }
   }
 
-  // LLM_ORDER is edited by the chain above, not as a row of text.
-  const shown = settings.filter((s) => s.key !== 'LLM_ORDER')
-
   return (
     <>
       {groups.map((group) => {
-        const rows = shown.filter((s) => s.group === group)
+        const rows = settings.filter((s) => s.group === group)
         if (rows.length === 0) return null
         const live = status?.find((x) => x.group === group)
         return (
@@ -146,7 +129,6 @@ export function SettingsForm({
                 </span>
               </summary>
               <div className="panel">
-                {notes[group] ? <p className="group-note">{notes[group]}</p> : null}
                 {rows.map((s) => (
                   <div className="setting" key={s.key}>
                     <div>
@@ -178,7 +160,7 @@ export function SettingsForm({
                         </span>
                       ) : null}
                     </div>
-                    <div className={providerFor(s.key) && editing === s.key ? 'full' : 'right'}>
+                    <div className="right">
                       {s.options ? (
                         <>
                           <select
@@ -221,14 +203,6 @@ export function SettingsForm({
                             </button>
                           ) : null}
                         </>
-                      ) : editing === s.key && providerFor(s.key) ? (
-                        <ModelPicker
-                          settingKey={s.key}
-                          value={s.value ?? ''}
-                          busy={busy}
-                          onSave={(next) => save(s.key, next)}
-                          onCancel={() => setEditing(null)}
-                        />
                       ) : editing === s.key ? (
                         <>
                           <input
@@ -251,20 +225,9 @@ export function SettingsForm({
                         </>
                       ) : (
                         <>
-                          {providerFor(s.key) && s.value ? (
-                            // A model list is an ordered list, not a sentence: one per line, never cut short.
-                            <span className="val stack">
-                              {s.value.split(',').map((m) => m.trim()).filter(Boolean).map((m, i) => (
-                                <span key={m}>
-                                  <span className="rank">{i + 1}</span> {m}
-                                </span>
-                              ))}
-                            </span>
-                          ) : (
-                            <span className={`val${s.set ? '' : ' unset'}`}>
-                              {s.secret ? (s.set ? '••••••••' : 'not set') : s.value || 'not set'}
-                            </span>
-                          )}
+                          <span className={`val${s.set ? '' : ' unset'}`}>
+                            {s.secret ? (s.set ? '••••••••' : 'not set') : s.value || 'not set'}
+                          </span>
                           <button
                             onClick={() => {
                               setEditing(s.key)
@@ -274,10 +237,7 @@ export function SettingsForm({
                             {s.set ? 'Change' : 'Set'}
                           </button>
                           {s.set ? (
-                            <button
-                              disabled={busy}
-                              onClick={() => (!REMOVE_WARNINGS[s.key] || confirm(REMOVE_WARNINGS[s.key])) && save(s.key, '')}
-                            >
+                            <button disabled={busy} onClick={() => save(s.key, '')}>
                               Remove
                             </button>
                           ) : null}

@@ -7,7 +7,6 @@ import {
   integer,
   index,
   uniqueIndex,
-  type AnyPgColumn,
 } from 'drizzle-orm/pg-core'
 import { sql } from 'drizzle-orm'
 
@@ -139,68 +138,9 @@ export const memoryQuestions = pgTable(
 )
 
 /**
- * A member's scheduled instruction, run by /api/tick: a reminder, a watch
- * that runs until it finds something, a goal's check-in, a job handed to a
- * helper. What a run finds is kept as a report for the member who set it up.
- */
-export const automations = pgTable(
-  'automations',
-  {
-    id: serial('id').primaryKey(),
-    memberId: integer('member_id').references(() => members.id, { onDelete: 'set null' }),
-    label: text('label').notNull(),
-    cronExpr: text('cron_expr').notNull(),
-    instruction: text('instruction').notNull(),
-    nextRunAt: timestamp('next_run_at', { withTimezone: true }).notNull(),
-    lastRunAt: timestamp('last_run_at', { withTimezone: true }),
-    enabled: boolean('enabled').notNull().default(true),
-    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-    /**
-     * always: at every time its cron gives. once: at the first of them, then
-     * it switches itself off, for "tomorrow at 5pm" and work handed over to do
-     * later. until: at every time until a run has something to report, then
-     * it switches itself off, for "tell us when the camp dates are out".
-     */
-    repeat: text('repeat').notNull().default('always'),
-    /** The helper whose job this is, who runs it and is named on its report; null for Hearth itself. */
-    helperId: integer('helper_id').references((): AnyPgColumn => helpers.id, { onDelete: 'set null' }),
-  },
-  (t) => [index('automations_next_run_idx').on(t.enabled, t.nextRunAt)],
-)
-
-/**
- * What a scheduled run found, kept for the member who set it up: nothing is
- * posted anywhere, so it waits here until their MCP client or Home reads
- * it. A draft the checks held back is kept too, marked, with why. Pruned
- * after thirty days.
- */
-export const automationReports = pgTable(
-  'automation_reports',
-  {
-    id: serial('id').primaryKey(),
-    memberId: integer('member_id')
-      .notNull()
-      .references(() => members.id, { onDelete: 'cascade' }),
-    /** The automation that ran; a one-off or a finished watch is gone by the time it is read. */
-    automationId: integer('automation_id').references(() => automations.id, { onDelete: 'set null' }),
-    label: text('label').notNull(),
-    /** The helper whose job it was, by name, when one did it. */
-    helper: text('helper'),
-    /** ready | held | problem */
-    status: text('status').notNull(),
-    body: text('body').notNull(),
-    /** Why a draft was held back, what went wrong, or what the checks changed. */
-    detail: text('detail'),
-    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-  },
-  (t) => [index('automation_reports_member_idx').on(t.memberId, t.createdAt)],
-)
-
-/**
  * Something one member wants to get done over weeks rather than in one go: a
  * trip saved for, a party planned, a house readied for sale. Its steps are its
- * own, never a shared list, and it is its owner's alone; a check-in automation
- * reports on it until it is done or dropped.
+ * own, never a shared list, and it is its owner's alone.
  */
 export const goals = pgTable(
   'goals',
@@ -212,8 +152,6 @@ export const goals = pgTable(
     outcome: text('outcome'),
     /** The day it is meant to be done by, as YYYY-MM-DD in household time. */
     targetDate: text('target_date'),
-    /** The check-in that reports on it; gone once the goal is closed. */
-    automationId: integer('automation_id').references(() => automations.id, { onDelete: 'set null' }),
     status: text('status').notNull().default('active'), // active | done | dropped
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
@@ -250,25 +188,6 @@ export const goalUpdates = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [index('goal_updates_goal_idx').on(t.goalId, t.createdAt)],
-)
-
-/**
- * A named specialist the family can hand a job to ("Researcher, look into
- * plumbers for tonight"): a role it plays when it does that job, and that an
- * MCP client can take up when someone talks to it by name.
- */
-export const helpers = pgTable(
-  'helpers',
-  {
-    id: serial('id').primaryKey(),
-    /** As the family writes it; two helpers never share a name in any case. */
-    name: text('name').notNull(),
-    /** Who it is and what it looks after, as its standing instructions. */
-    role: text('role').notNull(),
-    createdBy: integer('created_by').references(() => members.id, { onDelete: 'set null' }),
-    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-  },
-  (t) => [uniqueIndex('helpers_name_idx').on(sql`lower(${t.name})`)],
 )
 
 /**
@@ -383,33 +302,10 @@ export const settings = pgTable('settings', {
   value: text('value').notNull(),
 })
 
-/**
- * One row per model call: which slot, for what, whether it answered and how
- * long it took, or why it failed and the chain moved on. The System page's
- * chain health reads from here; rows older than a month are pruned.
- */
-export const modelEvents = pgTable(
-  'model_events',
-  {
-    id: serial('id').primaryKey(),
-    slot: text('slot').notNull(),
-    /** hearth.watcher, hearth.decision, hearth.verify */
-    purpose: text('purpose').notNull(),
-    /** answered | failed */
-    outcome: text('outcome').notNull(),
-    ms: integer('ms').notNull().default(0),
-    error: text('error'),
-    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-  },
-  (t) => [index('model_events_created_idx').on(t.createdAt)],
-)
-
 export type Member = typeof members.$inferSelect
 export type McpKey = typeof mcpKeys.$inferSelect
 export type Connection = typeof connections.$inferSelect
 export type FamilyEvent = typeof familyEvents.$inferSelect
-export type Automation = typeof automations.$inferSelect
-export type AutomationReport = typeof automationReports.$inferSelect
 export type List = typeof lists.$inferSelect
 export type ListItem = typeof listItems.$inferSelect
 export type EventProposal = typeof eventProposals.$inferSelect
@@ -419,6 +315,5 @@ export type Secret = typeof secrets.$inferSelect
 export type Goal = typeof goals.$inferSelect
 export type GoalUpdate = typeof goalUpdates.$inferSelect
 export type GoalStep = typeof goalSteps.$inferSelect
-export type Helper = typeof helpers.$inferSelect
 export type Routine = typeof routines.$inferSelect
 export type Activity = typeof activity.$inferSelect

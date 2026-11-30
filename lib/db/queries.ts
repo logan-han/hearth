@@ -1,11 +1,11 @@
 import { and, asc, desc, eq, gte, inArray, lte, lt, ne, or, sql, isNull, gt, exists, notExists, ilike } from 'drizzle-orm'
 import { db } from './index'
 import {
-  members, mcpKeys, connections, familyEvents, memories, memoryQuestions, automations, automationReports, settings,
-  lists, listItems, eventProposals, activity, goals, goalSteps, goalUpdates, helpers, routines,
-  type Member, type McpKey, type Connection, type AutomationReport,
+  members, mcpKeys, connections, familyEvents, memories, memoryQuestions, settings,
+  lists, listItems, eventProposals, activity, goals, goalSteps, goalUpdates, routines,
+  type Member, type McpKey, type Connection,
   type List, type ListItem, type EventProposal, type Memory, type MemoryQuestion, type Activity,
-  type Goal, type GoalStep, type GoalUpdate, type Helper, type Routine,
+  type Goal, type GoalStep, type GoalUpdate, type Routine,
 } from './schema'
 import { encrypt, decrypt, randomToken, hashToken, mintMcpKey, mcpKeyHolder } from '../crypto'
 import { rankSimilar, findCorrected, DUPLICATE } from '../memory-match'
@@ -373,150 +373,6 @@ export async function answerQuestion(
   return { question, memory, ...(corrected ? { replaced: corrected.id } : {}) }
 }
 
-/* ------------------------------------------------------------ automations */
-
-/** How often an automation runs; see the column in lib/db/schema.ts. */
-export const REPEATS = ['always', 'once', 'until'] as const
-export type Repeat = (typeof REPEATS)[number]
-
-export async function addAutomation(input: {
-  memberId: number | null
-  label: string
-  cronExpr: string
-  instruction: string
-  nextRunAt: Date
-  repeat?: Repeat
-  helperId?: number | null
-}) {
-  const [row] = await db().insert(automations).values({
-    memberId: input.memberId,
-    label: input.label,
-    cronExpr: input.cronExpr,
-    instruction: input.instruction,
-    nextRunAt: input.nextRunAt,
-    repeat: input.repeat ?? 'always',
-    helperId: input.helperId ?? null,
-  }).returning()
-  return row
-}
-
-/** A member's automations, or everyone's for the admin pages, soonest first. */
-export async function listAutomations(memberId?: number) {
-  const q = db().select().from(automations)
-  const rows = memberId !== undefined ? await q.where(eq(automations.memberId, memberId)) : await q
-  return rows.sort((a, b) => a.nextRunAt.getTime() - b.nextRunAt.getTime())
-}
-
-export async function dueAutomations(now: Date) {
-  return db()
-    .select()
-    .from(automations)
-    .where(and(eq(automations.enabled, true), lte(automations.nextRunAt, now)))
-    .orderBy(asc(automations.nextRunAt))
-    .limit(20)
-}
-
-/**
- * Advance an automation's schedule. The predicate makes the update a lock: the
- * row is claimed only while it is still due as of `now`, and the first of two
- * overlapping ticks moves it into the future, so the second finds nothing. It
- * is "still due" rather than "exactly the time we read": Postgres keeps
- * microseconds and a Date does not, so a row nudged by hand with `now()` in
- * SQL never matched the equality this once used, and stayed due, unclaimed
- * and silent, tick after tick.
- */
-export async function claimAutomation(id: number, now: Date, nextRunAt: Date | null) {
-  const rows = await db()
-    .update(automations)
-    .set({
-      lastRunAt: new Date(),
-      nextRunAt: nextRunAt ?? new Date(8640000000000),
-      enabled: nextRunAt !== null,
-    })
-    .where(and(eq(automations.id, id), eq(automations.enabled, true), lte(automations.nextRunAt, now)))
-    .returning()
-  return rows.length > 0
-}
-
-export async function setAutomationEnabled(id: number, enabled: boolean, nextRunAt?: Date) {
-  const [row] = await db()
-    .update(automations)
-    .set(nextRunAt ? { enabled, nextRunAt } : { enabled })
-    .where(eq(automations.id, id))
-    .returning()
-  return row
-}
-
-/** Rewrite what an automation is called and does, keeping when it runs unless told. */
-export async function syncAutomation(
-  id: number,
-  patch: { label: string; cronExpr: string; instruction: string; nextRunAt?: Date },
-) {
-  const [row] = await db().update(automations).set(patch).where(eq(automations.id, id)).returning()
-  return row
-}
-
-export async function getAutomation(id: number) {
-  const [row] = await db().select().from(automations).where(eq(automations.id, id)).limit(1)
-  return row
-}
-
-export async function deleteAutomation(id: number) {
-  const rows = await db().delete(automations).where(eq(automations.id, id)).returning()
-  return rows.length > 0
-}
-
-/* ----------------------------------------------------- automation reports */
-
-export type ReportStatus = 'ready' | 'held' | 'problem'
-
-/** Keep what a scheduled run found for the member who set it up. */
-export async function addReport(input: {
-  memberId: number
-  automationId: number | null
-  label: string
-  helper?: string | null
-  status: ReportStatus
-  body: string
-  detail?: string | null
-}): Promise<AutomationReport> {
-  const [row] = await db()
-    .insert(automationReports)
-    .values({
-      memberId: input.memberId,
-      automationId: input.automationId,
-      label: input.label,
-      helper: input.helper ?? null,
-      status: input.status,
-      body: input.body.slice(0, 8000),
-      detail: input.detail?.slice(0, 2000) ?? null,
-    })
-    .returning()
-  return row
-}
-
-/** A member's reports since a moment, newest first. */
-export async function reportsFor(memberId: number, opts: { since?: Date; limit?: number } = {}): Promise<AutomationReport[]> {
-  const where = opts.since
-    ? and(eq(automationReports.memberId, memberId), gte(automationReports.createdAt, opts.since))
-    : eq(automationReports.memberId, memberId)
-  return db()
-    .select()
-    .from(automationReports)
-    .where(where)
-    .orderBy(desc(automationReports.createdAt), desc(automationReports.id))
-    .limit(opts.limit ?? 20)
-}
-
-/** Thirty days is long enough to catch up after a holiday, and no longer. */
-export async function pruneReports(days = 30): Promise<number> {
-  const rows = await db()
-    .delete(automationReports)
-    .where(lt(automationReports.createdAt, new Date(Date.now() - days * 86_400_000)))
-    .returning({ id: automationReports.id })
-  return rows.length
-}
-
 /* ------------------------------------------------------------------ goals */
 
 export type GoalStatus = 'active' | 'done' | 'dropped'
@@ -541,7 +397,7 @@ export async function getGoal(id: number): Promise<Goal | undefined> {
 
 export async function updateGoal(
   id: number,
-  patch: Partial<Pick<Goal, 'title' | 'outcome' | 'targetDate' | 'automationId'>>,
+  patch: Partial<Pick<Goal, 'title' | 'outcome' | 'targetDate'>>,
 ): Promise<Goal | undefined> {
   const [row] = await db().update(goals).set({ ...patch, updatedAt: new Date() }).where(eq(goals.id, id)).returning()
   return row
@@ -627,36 +483,6 @@ export async function goalUpdatesFor(goalId: number, limit = 5): Promise<(GoalUp
   return rows.map((r) => ({ ...r.row, who: r.who }))
 }
 
-/* ---------------------------------------------------------------- helpers */
-
-export async function listHelpers(): Promise<Helper[]> {
-  return db().select().from(helpers).orderBy(asc(helpers.id))
-}
-
-export async function getHelper(id: number): Promise<Helper | undefined> {
-  const [row] = await db().select().from(helpers).where(eq(helpers.id, id)).limit(1)
-  return row
-}
-
-export async function helperNamed(name: string): Promise<Helper | undefined> {
-  const [row] = await db().select().from(helpers).where(sql`lower(${helpers.name}) = ${name.trim().toLowerCase()}`).limit(1)
-  return row
-}
-
-/** A new helper, or null when one of that name, in any case, is already there. */
-export async function addHelper(input: { name: string; role: string; createdBy: number | null }): Promise<Helper | null> {
-  const [row] = await db()
-    .insert(helpers)
-    .values({ name: input.name.trim(), role: input.role.trim(), createdBy: input.createdBy })
-    .onConflictDoNothing()
-    .returning()
-  return row ?? null
-}
-
-export async function deleteHelper(id: number): Promise<boolean> {
-  return (await db().delete(helpers).where(eq(helpers.id, id)).returning()).length > 0
-}
-
 /* --------------------------------------------------------------- routines */
 
 export async function listRoutines(): Promise<Routine[]> {
@@ -724,22 +550,6 @@ export async function getSetting(key: string): Promise<string | null> {
 
 export async function setSetting(key: string, value: string) {
   await db().insert(settings).values({ key, value }).onConflictDoUpdate({ target: settings.key, set: { value } })
-}
-
-/**
- * The scheduler's pulse, with the pulse before it kept alongside. The gap
- * between the two is the cadence QStash is actually running at, and that is
- * what "gone quiet" is judged against: three missed ticks, whether they were
- * due every five minutes or every hour. The old pulse moves aside first; a
- * first-ever tick has nothing to move and writes only the new one.
- */
-export async function recordTick(now: Date): Promise<void> {
-  await db().execute(sql`
-    insert into settings (key, value)
-    select 'prev_tick_at', value from settings where key = 'last_tick_at'
-    on conflict (key) do update set value = excluded.value
-  `)
-  await setSetting('last_tick_at', now.toISOString())
 }
 
 /**
@@ -951,7 +761,7 @@ function alreadyOnCalendar() {
 /**
  * A proposal still worth an answer: pending, its occasion not yet over, and
  * not on the calendar already by another route. Decided at read time, so
- * nothing stale is ever shown, whether or not the tick has been round yet.
+ * nothing stale is ever shown, whether or not the daily tidy-up has been round yet.
  */
 function liveProposal(now: Date) {
   return and(eq(eventProposals.status, 'pending'), gt(eventProposals.endsAt, now), notExists(alreadyOnCalendar()))
@@ -1048,10 +858,6 @@ export async function saveMember(input: {
 }
 
 export async function deleteMember(id: number): Promise<boolean> {
-  // Their own scheduled instructions stop with them. Deleting the row sets
-  // member_id to null, after which an automation would belong to nobody, so
-  // it is paused while it is still known to be theirs.
-  await db().update(automations).set({ enabled: false }).where(eq(automations.memberId, id))
   const rows = await db().delete(members).where(eq(members.id, id)).returning()
   return rows.length > 0
 }

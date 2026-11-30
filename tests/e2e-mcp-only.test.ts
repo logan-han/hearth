@@ -135,7 +135,7 @@ describe('a fresh MCP-only deployment', () => {
     const listed = await rpc('tools/list', {}, key)
     expect(listed.status).toBe(200)
     const names = listed.json.result.tools.map((t: { name: string }) => t.name)
-    expect(names).toEqual(expect.arrayContaining(['hearth_context', 'list_family_events', 'morning_brief', 'money_snapshot', 'list_reports']))
+    expect(names).toEqual(expect.arrayContaining(['hearth_context', 'list_family_events', 'morning_brief', 'money_snapshot', 'list_goals']))
 
     // Who it is, and the household it reads.
     const context = await call('hearth_context', {}, key)

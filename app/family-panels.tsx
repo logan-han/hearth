@@ -152,69 +152,6 @@ export function NextUp({ events }: { events: { id: number; title: string; when: 
   )
 }
 
-export function Reminders({
-  automations,
-  scheduler,
-}: {
-  automations: {
-    id: number
-    label: string
-    enabled: boolean
-    /** A job that goes once it has run, or once it has found what it was waiting for. */
-    repeat?: 'once' | 'until' | null
-    nextRun: string | null
-    offGrid: boolean
-    runsAt: string | null
-  }[]
-  /** When the scheduler ticks, in words, once it has shown its cadence. */
-  scheduler: string | null
-}) {
-  const { act, busy, error } = useFamilyActions()
-
-  return (
-    <div className="panel">
-      {automations.length === 0 ? (
-        <Empty>None scheduled. Ask your MCP client to set one up; what each one finds is kept under Reports.</Empty>
-      ) : (
-        <ul className="listing doable">
-          {automations.map((a) => (
-            <li key={a.id}>
-              <span className="grow">
-                <span className="title">
-                  {a.label}
-                  {a.repeat === 'once' ? <span className="tag none">once</span> : null}
-                  {a.repeat === 'until' ? <span className="tag none">until it happens</span> : null}
-                  {a.enabled ? null : <span className="tag none">paused</span>}
-                  {a.offGrid ? <span className="tag none">off the tick</span> : null}
-                </span>
-                <span className="meta">
-                  {!a.enabled ? 'will not run' : a.offGrid ? `due ${a.nextRun}, runs ${a.runsAt}` : `next ${a.nextRun}`}
-                </span>
-              </span>
-              <span className="row-acts">
-                <button disabled={busy} onClick={() => act({ action: 'pause_automation', id: a.id, enabled: !a.enabled })}>
-                  {a.enabled ? 'Pause' : 'Resume'}
-                </button>
-                <button
-                  disabled={busy}
-                  title="Delete this reminder"
-                  onClick={() => confirm(`Delete "${a.label}" for good?`) && act({ action: 'delete_automation', id: a.id })}
-                >
-                  ×
-                </button>
-              </span>
-            </li>
-          ))}
-        </ul>
-      )}
-      {scheduler ? (
-        <p className="meta">Reminders fire when the scheduler ticks, {scheduler}. One set for a time between ticks waits for the next.</p>
-      ) : null}
-      {error ? <p className="flash bad">{error}</p> : null}
-    </div>
-  )
-}
-
 type ListItem = { id: number; content: string; done: boolean }
 
 export function FamilyLists({
@@ -475,7 +412,7 @@ export function Lately({
   return (
     <div className="panel">
       {activity.length === 0 ? (
-        <Empty>Nothing changed yet. Whatever is added, ticked off, sent or scheduled in your name is listed here, with how.</Empty>
+        <Empty>Nothing changed yet. Whatever is added, ticked off or changed in your name is listed here, with how.</Empty>
       ) : (
         <ul className="listing">
           {activity.map((a) => (
@@ -496,7 +433,7 @@ export function Lately({
 
 /**
  * What the viewer is working towards. Each goal's steps tick off here as they
- * do with update_goal, and Done or Drop closes it and ends its check-ins.
+ * do with update_goal, and Done or Drop closes it.
  */
 export function Goals({
   goals,
@@ -544,12 +481,12 @@ export function Goals({
           ) : null}
           {g.latest ? <p className="meta">Latest: {g.latest}</p> : null}
           <p className="weblist-ticked">
-            <button className="primary" disabled={busy} title="Achieved: close it and end its check-ins" onClick={() => act({ action: 'close_goal', id: g.id, status: 'done' })}>
+            <button className="primary" disabled={busy} title="Achieved: close it" onClick={() => act({ action: 'close_goal', id: g.id, status: 'done' })}>
               Done
             </button>
             <button
               disabled={busy}
-              title="No longer wanted: close it and end its check-ins"
+              title="No longer wanted: close it"
               onClick={() => confirm(`Drop "${g.title}"?`) && act({ action: 'close_goal', id: g.id, status: 'dropped' })}
             >
               Drop
@@ -558,79 +495,6 @@ export function Goals({
         </div>
       ))}
       {error ? <p className="flash bad">{error}</p> : null}
-    </div>
-  )
-}
-
-/**
- * The household's helpers, each handed jobs by name. New ones are made by
- * asking an MCP client, where a role is worked out with whoever asks; here
- * one can only be let go.
- */
-export function Helpers({ helpers }: { helpers: { id: number; name: string; role: string }[] }) {
-  const { act, busy, error } = useFamilyActions()
-
-  return (
-    <div className="panel">
-      <p className="group-note">Hand one a job from your MCP client, like &ldquo;ask {helpers[0].name} to ...&rdquo;; what it finds is kept under Reports. Ask your client to add another.</p>
-      <ul className="listing doable">
-        {helpers.map((h) => (
-          <li key={h.id}>
-            <span className="grow">
-              <span className="title">{h.name}</span>
-              <span className="meta">{h.role}</span>
-            </span>
-            <span className="row-acts">
-              <button disabled={busy} title={`Remove ${h.name}`} onClick={() => confirm(`Remove ${h.name}?`) && act({ action: 'remove_helper', id: h.id })}>
-                ×
-              </button>
-            </span>
-          </li>
-        ))}
-      </ul>
-      {error ? <p className="flash bad">{error}</p> : null}
-    </div>
-  )
-}
-
-/** How each report's state reads beside it. */
-const REPORT_TAG: Record<'ready' | 'held' | 'problem', string | null> = {
-  ready: null,
-  held: 'held back',
-  problem: 'problem',
-}
-
-/**
- * What the viewer's scheduled jobs found: reminders, watches, goal check-ins
- * and helpers' jobs, newest first. Nothing is posted anywhere, so this and
- * the viewer's MCP client are where a job's findings wait. A draft the checks
- * held back is shown marked, with why.
- */
-export function Reports({
-  reports,
-}: {
-  reports: { id: number; label: string; helper: string | null; status: 'ready' | 'held' | 'problem'; body: string; detail: string | null; when: string }[]
-}) {
-  return (
-    <div className="panel">
-      <p className="group-note">What your reminders, watches, check-ins and helpers found. Your MCP client reads the same with list_reports.</p>
-      <ul className="listing">
-        {reports.map((r) => (
-          <li key={r.id}>
-            <span className="grow">
-              <span className="title">
-                {r.label} {REPORT_TAG[r.status] ? <span className="tag none">{REPORT_TAG[r.status]}</span> : null}
-              </span>
-              <span className="meta">
-                {r.when}
-                {r.helper ? ` · by ${r.helper}` : ''}
-              </span>
-              <span className="meta draft-body">{r.body}</span>
-              {r.detail ? <span className="meta">{r.detail}</span> : null}
-            </span>
-          </li>
-        ))}
-      </ul>
     </div>
   )
 }

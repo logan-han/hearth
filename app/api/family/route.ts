@@ -2,9 +2,6 @@ import { NextResponse } from 'next/server'
 import { requireMember } from '@/lib/auth/session'
 import {
   cancelFamilyEvent,
-  getAutomation,
-  setAutomationEnabled,
-  deleteAutomation,
   findOrCreateList,
   setListItemDone,
   deleteListItem,
@@ -18,20 +15,17 @@ import {
   closeGoal,
   getGoalStep,
   setGoalStepDone,
-  getHelper,
-  deleteHelper,
   setConnectionReadOnly,
   deleteConnection,
 } from '@/lib/db/queries'
 import { noteActivity } from '@/lib/activity'
-import { resumeAt } from '@/lib/tools/automation'
 import { hydrateSecrets } from '@/lib/settings'
 import { acceptProposal } from '@/lib/tools/proposals'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
 
-/** A goal and a reminder are their member's alone. */
+/** A goal is its member's alone. */
 const own = (row: { memberId: number | null }, viewer: number | null) => viewer !== null && row.memberId === viewer
 
 /**
@@ -52,19 +46,18 @@ export async function GET(req: Request) {
  * Mutations from Home and Connect. Gated on being a recognised member, not an
  * admin: everything here is something a member can already do from their MCP
  * client, so the web is just a second pair of hands. What is a member's own
- * (a goal, a reminder, a linked account) is theirs alone to change.
+ * (a goal, a linked account) is theirs alone to change.
  */
 export async function POST(req: Request) {
   const session = await requireMember()
   if (!session) return NextResponse.json({ error: 'Not signed in' }, { status: 401 })
-  // A resumed reminder's next run is worked out in the household's zone,
+  // An accept looks for a clash on the same day in the household's zone,
   // which may live in the dashboard rather than this instance's environment.
   await hydrateSecrets()
 
   let body: {
     action?: string
     id?: number
-    enabled?: boolean
     done?: boolean
     list?: string
     content?: string
@@ -106,23 +99,6 @@ export async function POST(req: Request) {
       return NextResponse.json({ ok: true, rejected: row.title })
     }
 
-    case 'pause_automation': {
-      const existing = await getAutomation(id)
-      if (!existing || !own(existing, session.memberId)) return NextResponse.json({ error: `No reminder ${id} of yours.` }, { status: 404 })
-      // A paused automation's next_run_at goes stale, so recompute on resume.
-      const enabled = body.enabled === true
-      const next = enabled ? resumeAt(existing) : null
-      await setAutomationEnabled(id, enabled, next ?? undefined)
-      return NextResponse.json({ ok: true, enabled })
-    }
-
-    case 'delete_automation': {
-      const existing = await getAutomation(id)
-      if (!existing || !own(existing, session.memberId)) return NextResponse.json({ error: `No reminder ${id} of yours.` }, { status: 404 })
-      if (!(await deleteAutomation(id))) return NextResponse.json({ error: `No reminder ${id}.` }, { status: 404 })
-      return NextResponse.json({ ok: true })
-    }
-
     case 'forget_memory': {
       // Soft, as the forget tool is: the fact stops being Known but stays as history.
       const row = await deleteMemory(id)
@@ -156,16 +132,7 @@ export async function POST(req: Request) {
       }
       const closed = await closeGoal(id, body.status)
       if (!closed) return NextResponse.json({ error: `"${goal.title}" is already closed.` }, { status: 404 })
-      // Nothing left to check in on.
-      if (goal.automationId) await deleteAutomation(goal.automationId)
       return NextResponse.json({ ok: true, closed: goal.title, status: body.status })
-    }
-
-    case 'remove_helper': {
-      // Anyone can, as with remove_helper; jobs already handed to it are left to Hearth itself.
-      const helper = await getHelper(id)
-      if (!helper || !(await deleteHelper(id))) return NextResponse.json({ error: `No helper ${id}.` }, { status: 404 })
-      return NextResponse.json({ ok: true, removed: helper.name })
     }
 
     case 'set_read_only':

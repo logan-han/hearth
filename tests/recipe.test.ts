@@ -5,7 +5,7 @@ const lookup = vi.hoisted(() => vi.fn())
 vi.mock('node:dns/promises', () => ({ lookup }))
 
 const { browseTools, recipeIn, duration } = await import('@/lib/tools/browse')
-const { buildTools, CUSTOM_AUTOMATION_TOOLS, allToolNames } = await import('@/lib/tools')
+const { allToolNames } = await import('@/lib/tools')
 
 const fetchMock = vi.fn()
 const ctx: ToolContext = { member: null, memberName: 'Rowan', now: new Date() }
@@ -103,16 +103,7 @@ describe('read_recipe', () => {
     expect(await read('https://recipes.test/huge')).toEqual({ error: 'That page is too large to read here.' })
   })
 
-  it('opens only a link the run was given, once it has read outside text, as read_url does', async () => {
-    fetchMock.mockResolvedValue(page(ld(soup)))
-    const turn: ToolContext = { ...ctx, readUntrusted: true, seen: [{ text: 'try https://recipes.test/soup', typed: 0 }] }
-    const tools = buildTools(turn) as unknown as Record<string, { execute: (a: unknown, o: unknown) => Promise<Record<string, unknown>> }>
-    expect(String((await tools.read_recipe.execute({ url: 'https://elsewhere.test/x?leak=1' }, {})).error)).toContain('Not opened')
-    expect((await tools.read_recipe.execute({ url: 'https://recipes.test/soup' }, {})).name).toBe('Leek & potato soup')
-  })
-
-  it('is offered to every MCP client, and to a scheduled run such as a helper planning dinners', () => {
+  it('is offered to every MCP client', () => {
     expect(allToolNames()).toContain('read_recipe')
-    expect(CUSTOM_AUTOMATION_TOOLS).toContain('read_recipe')
   })
 })

@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import type { PGlite } from '@electric-sql/pglite'
 import { freshDb, closeDb } from './helpers/db'
 import * as q from '@/lib/db/queries'
-import { gatherFamilyStats, gatherStats, readableLine } from '@/lib/stats'
+import { gatherFamilyStats, readableLine } from '@/lib/stats'
 import { formatLocalDate } from '@/lib/cron'
 
 let client: PGlite
@@ -18,6 +18,11 @@ const ID = 'microsoft:AQMkADAwATY3ZmYAZS04MWZkLTEyY2UtMDACLTAwCgBGAAADOnrpfBGf8U
 const add = (name: string) => q.saveMember({ name, email: `${name.toLowerCase()}@hearth.example`, allowed: true, isAdmin: false })
 
 describe('what Home shows the family', () => {
+  it('has nothing of reminders, reports or helpers to show', async () => {
+    const stats = await gatherFamilyStats(undefined, (await add('Ada')).id)
+    for (const gone of ['automations', 'reports', 'helpers', 'scheduler']) expect(stats, gone).not.toHaveProperty(gone)
+  })
+
   it('describes a proposal by its first readable line, never by a bare message id, with whose it was', async () => {
     const ada = await add('Ada')
     const soon = new Date(Date.now() + 7 * 86_400_000)
@@ -52,22 +57,6 @@ describe('what Home shows the family', () => {
     expect(stats.memories.map((m) => [m.fact, m.who])).toEqual([['milk allergy', null], ['bin night is Monday', 'Ada']])
     expect(stats.memories[0].since).toMatch(/\d{4}$/)
     expect(stats.questions.map((qn) => [qn.question, qn.candidate])).toEqual([['Who attends Hillside Grammar?', 'Juno attends Hillside Grammar']])
-  })
-
-  it("lists the viewer's own reminders, saying which run once or until something happens, and nobody else's", async () => {
-    const ada = await add('Ada')
-    const sam = await add('Sam')
-    await q.addAutomation({ memberId: ada.id, label: 'bins', cronExpr: '0 19 * * 1', instruction: 'x', nextRunAt: new Date('2026-09-21T09:00:00Z') })
-    await q.addAutomation({ memberId: ada.id, label: 'plumber', cronExpr: '0 17 22 9 *', instruction: 'x', repeat: 'once', nextRunAt: new Date('2026-09-22T07:00:00Z') })
-    await q.addAutomation({ memberId: ada.id, label: 'camp dates', cronExpr: '0 8-20 * * *', instruction: 'x', repeat: 'until', nextRunAt: new Date('2026-09-23T22:00:00Z') })
-    await q.addAutomation({ memberId: sam.id, label: 'his', cronExpr: '0 7 * * *', instruction: 'x', nextRunAt: new Date('2026-09-16T21:00:00Z') })
-
-    expect((await gatherFamilyStats(undefined, ada.id)).automations.map((a) => [a.label, a.repeat])).toEqual([
-      ['bins', null],
-      ['plumber', 'once'],
-      ['camp dates', 'until'],
-    ])
-    expect((await gatherFamilyStats()).automations).toEqual([])
   })
 
   it("lists the viewer's own goals with their steps and latest progress, and nobody else's", async () => {
@@ -111,21 +100,6 @@ describe('what Home shows the family', () => {
     expect(activity[0].when).toEqual(expect.any(String))
   })
 
-  it("lists the viewer's own reports, newest first, held and problem ones marked, and nobody else's", async () => {
-    const ada = await add('Ada')
-    const sam = await add('Sam')
-    await q.addReport({ memberId: ada.id, automationId: null, label: 'Camp dates', status: 'ready', body: 'The camp is 3 to 5 March.', helper: 'Researcher' })
-    await q.addReport({ memberId: ada.id, automationId: null, label: 'Bills', status: 'held', body: 'Draft', detail: 'Held back: a figure was invented.' })
-    await q.addReport({ memberId: sam.id, automationId: null, label: 'His', status: 'ready', body: 'Not hers' })
-
-    const { reports } = await gatherFamilyStats(undefined, ada.id)
-    expect(reports).toEqual([
-      { id: expect.any(Number), label: 'Bills', helper: null, status: 'held', body: 'Draft', detail: 'Held back: a figure was invented.', when: expect.any(String) },
-      { id: expect.any(Number), label: 'Camp dates', helper: 'Researcher', status: 'ready', body: 'The camp is 3 to 5 March.', detail: null, when: expect.any(String) },
-    ])
-    expect((await gatherFamilyStats()).reports).toEqual([])
-  })
-
   it("lists the viewer's own MCP keys, never the keys themselves", async () => {
     const ada = await add('Ada')
     const sam = await add('Sam')
@@ -152,24 +126,7 @@ describe("Home's month", () => {
   })
 })
 
-describe("Home's word on the scheduler", () => {
-  it('says when reminders can fire once the ticks show the grid, and nothing before', async () => {
-    expect((await gatherFamilyStats()).scheduler).toBeNull()
-    const hour = Math.floor(Date.now() / 3600_000) * 3600_000
-    await q.recordTick(new Date(hour - 3600_000))
-    await q.recordTick(new Date(hour))
-    expect((await gatherFamilyStats()).scheduler).toBe('hourly, on the hour')
-  })
-
-  it('still renders when the scheduler pulse cannot be read', async () => {
-    await client.query('drop table settings')
-    const stats = await gatherFamilyStats()
-    expect(stats.scheduler).toBeNull()
-    expect(stats.lists).toEqual([])
-  })
-})
-
-describe('how much Home and System carry', () => {
+describe('how much Home carries', () => {
   it('shows every open item but only the latest ticked ones, and counts them all', async () => {
     const list = await q.findOrCreateList('shopping')
     const items = await q.addListItems(list.id, Array.from({ length: 15 }, (_, i) => `ticked ${i + 1}`))
@@ -187,27 +144,6 @@ describe('how much Home and System carry', () => {
     )
     // A list with nothing on it is still a list to add to.
     expect(lists.find((l) => l.name === 'camping')).toMatchObject({ open: 0, ticked: 0, items: [] })
-  })
-
-  it("lists every one of the viewer's reminders on Home, the paused ones that sort last included, and every member's on System", async () => {
-    const ada = await add('Ada')
-    const made = []
-    for (let i = 1; i <= 11; i++) {
-      made.push(await q.addAutomation({
-        memberId: ada.id, label: `reminder ${i}`, cronExpr: '0 7 * * *', instruction: 'x',
-        nextRunAt: new Date(Date.UTC(2030, 0, i)),
-      }))
-    }
-    const paused = made[0]
-    await q.setAutomationEnabled(paused.id, false)
-
-    const home = (await gatherFamilyStats(undefined, ada.id)).automations
-    expect(home).toHaveLength(11)
-    expect(home.at(-1)).toMatchObject({ id: paused.id, label: 'reminder 1', enabled: false })
-
-    const system = (await gatherStats()).automations
-    expect(system).toHaveLength(11)
-    expect(system.at(-1)).toMatchObject({ id: paused.id, label: 'reminder 1', cron: '0 7 * * *', enabled: false, lastRun: null, owner: 'Ada' })
   })
 })
 

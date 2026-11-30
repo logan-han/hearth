@@ -109,12 +109,12 @@ describe('the settings API respects the allowlist', () => {
     expect(process.env.TAVILY_API_KEY).toBe('tvly-pasted')
   })
 
-  it('takes a name Hearth can go by, and nothing else', async () => {
-    const bad = await post({ key: 'ASSISTANT_NAME', value: 'Pip the Great!' })
-    expect(bad.status).toBe(400)
-    expect((await bad.json()).error).toContain('one or two words of letters')
-    expect((await post({ key: 'ASSISTANT_NAME', value: ' Pip ' })).status).toBe(200)
-    expect(process.env.ASSISTANT_NAME).toBe('Pip')
+  it('refuses the settings of the scheduled jobs that are gone, whatever is pasted', async () => {
+    for (const key of ['ASSISTANT_NAME', 'LANGUAGE', 'LLM_ORDER', 'GEMINI_API_KEY', 'OPENROUTER_MODEL', 'QSTASH_CURRENT_SIGNING_KEY', 'TICK_SECRET']) {
+      const res = await post({ key, value: 'x' })
+      expect(res.status, key).toBe(400)
+      expect(process.env[key]).toBeUndefined()
+    }
   })
 
   it('refuses the chat bot settings that are gone, whatever is pasted', async () => {
@@ -133,12 +133,12 @@ describe('the settings API respects the allowlist', () => {
   })
 
   it('treats an empty value, or none at all, as a reset', async () => {
-    await post({ key: 'GEMINI_MODEL', value: 'temp' })
-    expect((await post({ key: 'GEMINI_MODEL', value: '' })).status).toBe(200)
-    expect(process.env.GEMINI_MODEL).toBeUndefined()
-    await post({ key: 'GEMINI_MODEL', value: 'temp' })
-    expect((await post({ key: 'GEMINI_MODEL' })).status).toBe(200)
-    expect(process.env.GEMINI_MODEL).toBeUndefined()
+    await post({ key: 'JIRA_PROJECT_KEY', value: 'temp' })
+    expect((await post({ key: 'JIRA_PROJECT_KEY', value: '' })).status).toBe(200)
+    expect(process.env.JIRA_PROJECT_KEY).toBeUndefined()
+    await post({ key: 'JIRA_PROJECT_KEY', value: 'temp' })
+    expect((await post({ key: 'JIRA_PROJECT_KEY' })).status).toBe(200)
+    expect(process.env.JIRA_PROJECT_KEY).toBeUndefined()
     await post({ key: 'TIMEZONE', value: 'Australia/Perth' })
     expect((await post({ key: 'TIMEZONE', value: '' })).status).toBe(200)
     expect(process.env.TIMEZONE).toBeUndefined()
@@ -152,15 +152,15 @@ describe('the settings API respects the allowlist', () => {
   })
 
   it('records who made the change', async () => {
-    await post({ key: 'GEMINI_MODEL', value: 'x' })
-    expect((await listSettings()).find((s) => s.key === 'GEMINI_MODEL')!.updatedBy).toBe('rowan@hearth.example')
+    await post({ key: 'JIRA_PROJECT_KEY', value: 'x' })
+    expect((await listSettings()).find((s) => s.key === 'JIRA_PROJECT_KEY')!.updatedBy).toBe('rowan@hearth.example')
   })
 
   it('answers 500 when the store cannot be written, rather than pretending', async () => {
     // Only the write fails: the admin check before it still reads the members table.
     const { db } = await import('@/lib/db')
     vi.spyOn(db(), 'insert').mockImplementation(() => { throw new Error('db exploded') })
-    const res = await post({ key: 'GEMINI_MODEL', value: 'x' })
+    const res = await post({ key: 'JIRA_PROJECT_KEY', value: 'x' })
     expect(res.status).toBe(500)
     expect((await res.json()).error).toContain('Could not save')
   })

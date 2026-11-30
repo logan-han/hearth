@@ -2,8 +2,8 @@
  * The morning brief and the money snapshot, gathered in code as on-demand
  * reads and handed to the member's MCP client to give in its own words.
  */
-import { formatLocalDate, localDateKey, localToUtc, dayAfter, daysAfter, formatLocal, formatLocalTime } from './cron'
-import { listAutomations, unaskedQuestions, markQuestionsAsked } from './db/queries'
+import { formatLocalDate, localDateKey, localToUtc, dayAfter, daysAfter } from './cron'
+import { unaskedQuestions, markQuestionsAsked } from './db/queries'
 import type { ToolContext } from './tools/context'
 
 export const errorOf = (r: Record<string, unknown>): string | null => (typeof r.error === 'string' ? r.error : null)
@@ -25,7 +25,7 @@ function startDay(e: Record<string, unknown>): string | null {
  * starts: an account's events that began by `day` are today's, whatever began
  * earlier and runs on included; those that start on `next` are its tomorrow;
  * and the rest of the fortnight is coming. An account that answered with an
- * error is in none of them; `accounts` keeps it, for the run to report.
+ * error is in none of them; `accounts` keeps it, for the brief to report.
  */
 function splitCalendars(r: Record<string, unknown>, day: string, next: string) {
   const accounts = Array.isArray(r.accounts) ? (r.accounts as Record<string, unknown>[]) : []
@@ -51,8 +51,6 @@ function splitCalendars(r: Record<string, unknown>, day: string, next: string) {
   return { accounts, today, tomorrow, coming, onToday, comingCount }
 }
 
-export type Reminder = { label: string; at: string; date: string }
-
 export type Fetched = {
   data: Record<string, unknown>
   empty: boolean
@@ -77,9 +75,8 @@ export function assembleBrief(input: {
   weather: Record<string, unknown>
   proposals: Record<string, unknown>
   questions: readonly { id: number; question: string }[]
-  reminders: readonly Reminder[]
 }): Fetched {
-  const { day, next, horizon, events, tomorrowEvents, comingEvents, calendars, board, weather, proposals, questions, reminders } = input
+  const { day, next, horizon, events, tomorrowEvents, comingEvents, calendars, board, weather, proposals, questions } = input
   const problems: string[] = []
   const eventsErr = errorOf(events)
   if (eventsErr) problems.push(`list_family_events: ${eventsErr}`)
@@ -114,9 +111,7 @@ export function assembleBrief(input: {
   // The board's next due dates, soonest first, kept to the fortnight from tomorrow on.
   const dueNext = Array.isArray(board.due_next) ? (board.due_next as { due?: string }[]) : []
   const dueSoon = dueNext.filter((i) => i.due !== undefined && i.due >= next && i.due <= horizon)
-  const todaysReminders = reminders.filter((r) => r.date === day).map(({ label, at }) => ({ label, at }))
-  const laterReminders = reminders.filter((r) => r.date !== day).map(({ label, at }) => ({ label, at }))
-  // Coming is news, as a due date is; a reminder speaks for itself when it goes off, so on its own it only rides along.
+  // Coming is news, as a due date is.
   const ahead = comingFamily.length + days.comingCount + dueSoon.length
   // What failed is reported above and left out, so the rest of the brief still goes.
   const data: Record<string, unknown> = eventsErr ? {} : { events }
@@ -130,14 +125,12 @@ export function assembleBrief(input: {
   }
   // The board's due dates within the fortnight are under coming, so its own list of next dues is left out here.
   if (!errorOf(board)) data.board = { ...board, due_next: undefined }
-  if (todaysReminders.length) data.reminders = todaysReminders
-  if (ahead || laterReminders.length) {
+  if (ahead) {
     data.coming = {
       through: formatLocalDate(localToUtc(horizon)),
       ...(comingFamily.length ? { events: comingFamily } : {}),
       ...(days.coming.length ? { calendars: days.coming } : {}),
       ...(dueSoon.length ? { board: dueSoon } : {}),
-      ...(laterReminders.length ? { reminders: laterReminders } : {}),
     }
   }
   if (waiting.length) data.proposals = waiting
@@ -145,8 +138,8 @@ export function assembleBrief(input: {
   if (questions.length) data.questions = questions.map((qn) => ({ id: qn.id, question: qn.question }))
   // A day with nothing on any calendar, nothing coming up in the fortnight,
   // nothing due and nothing to ask is a quiet one, and says so.
-  // The weather, tomorrow, a reminder and a proposal Home already lists are
-  // context for a brief, not news.
+  // The weather, tomorrow and a proposal Home already lists are context for a
+  // brief, not news.
   return {
     data,
     empty:
@@ -168,29 +161,12 @@ export function assembleBrief(input: {
  */
 export const LOOK_AHEAD_DAYS = 13
 
-/**
- * The reminders a member has set that go off from now to `last`, for the
- * brief to mention: today's by time, the rest of the fortnight's by day and
- * time as well. A watch that runs until it finds something is a check, not a
- * reminder: hourly, it would be in every brief at its next hour, saying nothing.
- */
-export async function remindersBetween(memberId: number, now: Date, last: string): Promise<Reminder[]> {
-  const day = localDateKey(now)
-  return (await listAutomations(memberId))
-    .filter((r) => r.enabled && r.repeat !== 'until' && r.nextRunAt > now && localDateKey(r.nextRunAt) <= last)
-    .map((r) => {
-      const date = localDateKey(r.nextRunAt)
-      return { label: r.label, at: date === day ? formatLocalTime(r.nextRunAt) : formatLocal(r.nextRunAt), date }
-    })
-}
-
 type Run = (name: string, args: Record<string, unknown>) => Promise<Record<string, unknown>>
 
 /**
  * Today at a glance for one member: the family calendar and their own, what
- * starts tomorrow and what is coming over the fortnight, the board, their
- * reminders, the proposals waiting on a yes, the weather, and the questions
- * still open. The questions it carries count as asked, so Home holds them from
+ * starts tomorrow and what is coming over the fortnight, the board, the
+ * proposals waiting on a yes, the weather, and the questions still open. The questions it carries count as asked, so Home holds them from
  * then on.
  */
 export async function gatherBrief(ctx: ToolContext, run: Run): Promise<Fetched> {
@@ -198,8 +174,7 @@ export async function gatherBrief(ctx: ToolContext, run: Run): Promise<Fetched> 
   const next = dayAfter(day)
   const after = dayAfter(next)
   const horizon = daysAfter(day, LOOK_AHEAD_DAYS)
-  const memberId = ctx.member?.id
-  const [events, tomorrowEvents, comingEvents, calendars, board, weather, questions, proposals, reminders] = await Promise.all([
+  const [events, tomorrowEvents, comingEvents, calendars, board, weather, questions, proposals] = await Promise.all([
     // The whole day, and anything on during it: day three of a camp is news too.
     run('list_family_events', { from: day, to: day, include_cancelled: false }),
     run('list_family_events', { from: next, to: next, include_cancelled: false }),
@@ -212,9 +187,8 @@ export async function gatherBrief(ctx: ToolContext, run: Run): Promise<Fetched> 
     unaskedQuestions().catch(() => []),
     // Context for the brief, never the reason for one: a lookup that fails leaves it out.
     run('list_event_proposals', {}).catch((): Record<string, unknown> => ({})),
-    memberId ? remindersBetween(memberId, ctx.now, horizon).catch((): Reminder[] => []) : Promise.resolve([] as Reminder[]),
   ])
-  const brief = assembleBrief({ day, next, horizon, events, tomorrowEvents, comingEvents, calendars, board, weather, questions, proposals, reminders })
+  const brief = assembleBrief({ day, next, horizon, events, tomorrowEvents, comingEvents, calendars, board, weather, questions, proposals })
   if (brief.asked?.length) await markQuestionsAsked(brief.asked)
   return brief
 }

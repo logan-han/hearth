@@ -20,14 +20,14 @@ export function activityTools(ctx: ToolContext) {
   return {
     recent_activity: tool({
       description:
-        'What Hearth has changed in your name lately, newest first: every calendar entry, list item, reminder, fact, draft and ticket made or changed through ' +
-        'your MCP clients, on Home or by your scheduled jobs, with how and when. Use it for "what have you done today", "did you add the dentist", ' +
+        'What Hearth has changed in your name lately, newest first: every calendar entry, list item, fact, goal, routine and ticket made or changed through ' +
+        'your MCP clients or on Home, with how and when. Use it for "what have you done today", "did you add the dentist", ' +
         'and before saying whether something was done.',
       inputSchema: z.object({
         limit: z.number().int().min(1).max(50).default(15),
       }),
       execute: async ({ limit }) => {
-        // Your own record alone: another member's drafts and calendar are theirs to look back over.
+        // Your own record alone: another member's goals and calendar are theirs to look back over.
         const rows = await recentActivity({ memberId: requireMember(ctx).id, limit })
         return rows.length
           ? { activity: rows.map((r) => activityLine(r)) }

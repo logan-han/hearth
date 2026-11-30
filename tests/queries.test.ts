@@ -73,18 +73,9 @@ describe('members', () => {
     ])
   })
 
-  it("pauses a removed member's own automations before the row that says whose they were goes", async () => {
+  it('removes a member once, and says when there was nobody to remove', async () => {
     const nanny = await member('Nanny')
-    const other = await member('Rowan')
-    const at = new Date('2026-09-20T00:00:00Z')
-    const own = await q.addAutomation({ memberId: nanny.id, label: 'mine', cronExpr: '0 9 * * *', instruction: 'x', nextRunAt: at })
-    const theirs = await q.addAutomation({ memberId: other.id, label: 'theirs', cronExpr: '0 9 * * *', instruction: 'y', nextRunAt: at })
-    const nobody = await q.addAutomation({ memberId: null, label: 'nobody', cronExpr: '0 9 * * *', instruction: 'z', nextRunAt: at })
     expect(await q.deleteMember(nanny.id)).toBe(true)
-    const rows = await q.listAutomations()
-    expect(rows.find((a) => a.id === own.id)).toMatchObject({ enabled: false, memberId: null })
-    expect(rows.find((a) => a.id === theirs.id)!.enabled).toBe(true)
-    expect(rows.find((a) => a.id === nobody.id)!.enabled).toBe(true)
     expect(await q.memberById(nanny.id)).toBeUndefined()
     expect(await q.deleteMember(nanny.id)).toBe(false)
   })
@@ -451,159 +442,6 @@ describe('memory questions', () => {
   })
 })
 
-describe('automations', () => {
-  const soon = new Date('2026-09-01T00:00:00Z')
-
-  const make = (memberId: number | null = null) =>
-    q.addAutomation({ memberId, label: 'bins', cronExpr: '0 19 * * 1', instruction: 'remind', nextRunAt: soon })
-
-  it('starts on a schedule that repeats, for nobody in particular until told whose and which helper\'s', async () => {
-    const plain = await make()
-    expect(plain).toMatchObject({ repeat: 'always', helperId: null, enabled: true, lastRunAt: null })
-    const m = await member('Rowan')
-    const chef = (await q.addHelper({ name: 'Chef', role: 'Plans meals.', createdBy: m.id }))!
-    const once = await q.addAutomation({ memberId: m.id, label: 'Chef: dinners', cronExpr: '0 9 1 10 *', instruction: 'plan', nextRunAt: soon, repeat: 'once', helperId: chef.id })
-    expect(once).toMatchObject({ memberId: m.id, repeat: 'once', helperId: chef.id })
-  })
-
-  it('is due once its time has passed', async () => {
-    await make()
-    expect(await q.dueAutomations(new Date('2026-09-02T00:00:00Z'))).toHaveLength(1)
-    expect(await q.dueAutomations(new Date('2026-08-01T00:00:00Z'))).toHaveLength(0)
-  })
-
-  it('claims exactly once, so two ticks cannot double-run it', async () => {
-    const a = await make()
-    const next = new Date('2026-09-08T00:00:00Z')
-    expect(await q.claimAutomation(a.id, soon, next)).toBe(true)
-    expect(await q.claimAutomation(a.id, soon, next)).toBe(false)
-  })
-
-  it('claims a row whose time carries microseconds, as one nudged by hand in SQL does', async () => {
-    const a = await make()
-    await client.query(`update automations set next_run_at = next_run_at + interval '861 microseconds' where id = $1`, [a.id])
-    expect(await q.claimAutomation(a.id, new Date(soon.getTime() + 1000), new Date('2026-09-08T00:00:00Z'))).toBe(true)
-    expect((await q.getAutomation(a.id))!.nextRunAt).toEqual(new Date('2026-09-08T00:00:00Z'))
-  })
-
-  it('does not claim a row that is not yet due, nor a paused one', async () => {
-    const a = await make()
-    expect(await q.claimAutomation(a.id, new Date(soon.getTime() - 1000), new Date('2026-09-08T00:00:00Z'))).toBe(false)
-    await q.setAutomationEnabled(a.id, false)
-    expect(await q.claimAutomation(a.id, new Date(soon.getTime() + 1000), new Date('2026-09-08T00:00:00Z'))).toBe(false)
-  })
-
-  it('disables itself when there is no next run', async () => {
-    const a = await make()
-    await q.claimAutomation(a.id, soon, null)
-    expect((await q.getAutomation(a.id))!.enabled).toBe(false)
-  })
-
-  it('skips disabled automations even when overdue', async () => {
-    const a = await make()
-    await q.setAutomationEnabled(a.id, false)
-    expect(await q.dueAutomations(new Date('2026-12-01T00:00:00Z'))).toHaveLength(0)
-  })
-
-  it('resuming can reset the next run', async () => {
-    const a = await make()
-    await q.setAutomationEnabled(a.id, false)
-    const later = new Date('2027-01-01T00:00:00Z')
-    const row = await q.setAutomationEnabled(a.id, true, later)
-    expect(row!.enabled).toBe(true)
-    expect(row!.nextRunAt.toISOString()).toBe(later.toISOString())
-  })
-
-  it("lists one member's own, soonest first, or everyone's, and deletes", async () => {
-    const rowan = await member('Rowan')
-    const ada = await member('Ada')
-    const late = await q.addAutomation({ memberId: rowan.id, label: 'late', cronExpr: '0 8 * * *', instruction: 'i', nextRunAt: new Date('2026-10-01T00:00:00Z') })
-    const early = await q.addAutomation({ memberId: rowan.id, label: 'early', cronExpr: '0 8 * * *', instruction: 'i', nextRunAt: soon })
-    await q.addAutomation({ memberId: ada.id, label: 'hers', cronExpr: '0 8 * * *', instruction: 'i', nextRunAt: soon })
-    await make()
-    expect((await q.listAutomations(rowan.id)).map((a) => a.id)).toEqual([early.id, late.id])
-    expect((await q.listAutomations(ada.id)).map((a) => a.label)).toEqual(['hers'])
-    expect(await q.listAutomations()).toHaveLength(4)
-    expect(await q.deleteAutomation(late.id)).toBe(true)
-    expect(await q.deleteAutomation(late.id)).toBe(false)
-  })
-
-  it('rewrites what one is called and does, keeping when it runs unless told', async () => {
-    const a = await make()
-    const kept = await q.syncAutomation(a.id, { label: 'Goal check-in: Bali', cronExpr: '0 19 * * 0', instruction: 'check in' })
-    expect(kept).toMatchObject({ label: 'Goal check-in: Bali', cronExpr: '0 19 * * 0', instruction: 'check in' })
-    expect(kept!.nextRunAt.getTime()).toBe(soon.getTime())
-    const moved = new Date('2026-09-06T09:00:00Z')
-    expect((await q.syncAutomation(a.id, { label: 'x', cronExpr: '0 19 * * 0', instruction: 'y', nextRunAt: moved }))!.nextRunAt.getTime()).toBe(moved.getTime())
-    expect(await q.syncAutomation(999, { label: 'x', cronExpr: '0 19 * * 0', instruction: 'y' })).toBeUndefined()
-  })
-})
-
-describe('automation reports', () => {
-  const report = (memberId: number, overrides: Partial<Parameters<typeof q.addReport>[0]> = {}) =>
-    q.addReport({ memberId, automationId: null, label: 'bins', status: 'ready', body: 'Bins out tonight.', ...overrides })
-
-  it('keeps what a run found for its member, with whose job it was and anything the checks said', async () => {
-    const rowan = await member('Rowan')
-    const job = await q.addAutomation({ memberId: rowan.id, label: 'Chef: dinners', cronExpr: '0 9 * * *', instruction: 'plan', nextRunAt: new Date() })
-    const row = await report(rowan.id, { automationId: job.id, label: 'Chef: dinners', helper: 'Chef', status: 'held', body: 'Draft', detail: 'Held back: a figure was not in the evidence.' })
-    expect(row).toMatchObject({ memberId: rowan.id, automationId: job.id, helper: 'Chef', status: 'held', body: 'Draft', detail: 'Held back: a figure was not in the evidence.' })
-    const bare = await report(rowan.id)
-    expect(bare).toMatchObject({ helper: null, detail: null, automationId: null })
-  })
-
-  it('cuts a runaway report and its note down rather than failing', async () => {
-    const rowan = await member('Rowan')
-    const row = await report(rowan.id, { body: 'x'.repeat(20_000), detail: 'y'.repeat(5_000) })
-    expect(row.body).toHaveLength(8000)
-    expect(row.detail).toHaveLength(2000)
-  })
-
-  it("lists a member's own reports, newest first, since a moment and up to a limit", async () => {
-    const rowan = await member('Rowan')
-    const ada = await member('Ada')
-    const old = await report(rowan.id, { label: 'old' })
-    const a = await report(rowan.id, { label: 'a' })
-    const b = await report(rowan.id, { label: 'b' })
-    await report(ada.id, { label: 'hers' })
-    await age('automation_reports', 10, `id = ${old.id}`)
-    expect((await q.reportsFor(rowan.id)).map((r) => r.label)).toEqual(['b', 'a', 'old'])
-    expect((await q.reportsFor(rowan.id, { since: new Date(Date.now() - 3 * 86_400_000) })).map((r) => r.id)).toEqual([b.id, a.id])
-    expect((await q.reportsFor(rowan.id, { limit: 1 })).map((r) => r.id)).toEqual([b.id])
-    expect((await q.reportsFor(ada.id)).map((r) => r.label)).toEqual(['hers'])
-    expect(await q.reportsFor(999)).toEqual([])
-  })
-
-  it('stops at twenty unless asked for more', async () => {
-    const rowan = await member('Rowan')
-    for (let i = 0; i < 22; i++) await report(rowan.id, { label: `r${i}` })
-    expect(await q.reportsFor(rowan.id)).toHaveLength(20)
-    expect(await q.reportsFor(rowan.id, { limit: 50 })).toHaveLength(22)
-  })
-
-  it('prunes what is older than the days kept, and nothing newer', async () => {
-    const rowan = await member('Rowan')
-    const stale = await report(rowan.id, { label: 'stale' })
-    await report(rowan.id, { label: 'fresh' })
-    await age('automation_reports', 31, `id = ${stale.id}`)
-    expect(await q.pruneReports()).toBe(1)
-    expect((await q.reportsFor(rowan.id)).map((r) => r.label)).toEqual(['fresh'])
-    expect(await q.pruneReports(30)).toBe(0)
-    await age('automation_reports', 2, `label = 'fresh'`)
-    expect(await q.pruneReports(1)).toBe(1)
-  })
-
-  it('outlives the automation that wrote it, and goes with its member', async () => {
-    const rowan = await member('Rowan')
-    const once = await q.addAutomation({ memberId: rowan.id, label: 'once', cronExpr: '0 9 * * *', instruction: 'i', nextRunAt: new Date(), repeat: 'once' })
-    await report(rowan.id, { automationId: once.id, label: 'once' })
-    await q.deleteAutomation(once.id)
-    expect((await q.reportsFor(rowan.id)).map((r) => [r.label, r.automationId])).toEqual([['once', null]])
-    await q.deleteMember(rowan.id)
-    expect((await client.query('select count(*)::int as n from automation_reports')).rows).toEqual([{ n: 0 }])
-  })
-})
-
 describe('goals', () => {
   it("lists one member's own goals in a state, in progress unless told, oldest first", async () => {
     const rowan = await member('Rowan')
@@ -655,30 +493,7 @@ describe('goal plans and progress', () => {
   })
 })
 
-describe('helpers and routines', () => {
-  it('adds a helper once by name in any case, finds it again and lets it go', async () => {
-    const rowan = await member('Rowan')
-    const chef = (await q.addHelper({ name: ' Chef ', role: ' Plans meals. ', createdBy: rowan.id }))!
-    expect(chef).toMatchObject({ name: 'Chef', role: 'Plans meals.', createdBy: rowan.id })
-    expect(await q.addHelper({ name: 'chef', role: 'Another', createdBy: null })).toBeNull()
-    const coach = (await q.addHelper({ name: 'Coach', role: 'Goals.', createdBy: null }))!
-    expect((await q.listHelpers()).map((h) => h.name)).toEqual(['Chef', 'Coach'])
-    expect((await q.getHelper(coach.id))!.name).toBe('Coach')
-    expect((await q.helperNamed('  CHEF '))!.id).toBe(chef.id)
-    expect(await q.helperNamed('Planner')).toBeUndefined()
-    expect(await q.deleteHelper(chef.id)).toBe(true)
-    expect(await q.deleteHelper(chef.id)).toBe(false)
-    expect(await q.getHelper(chef.id)).toBeUndefined()
-  })
-
-  it('leaves a job handed to a helper since removed to Hearth itself', async () => {
-    const rowan = await member('Rowan')
-    const chef = (await q.addHelper({ name: 'Chef', role: 'Plans meals.', createdBy: rowan.id }))!
-    const job = await q.addAutomation({ memberId: rowan.id, label: 'Chef: dinners', cronExpr: '0 9 * * *', instruction: 'plan', nextRunAt: new Date(), helperId: chef.id })
-    await q.deleteHelper(chef.id)
-    expect((await q.getAutomation(job.id))!.helperId).toBeNull()
-  })
-
+describe('routines', () => {
   it('keeps a routine under its name, replaces its steps when saved again, and forgets it', async () => {
     const first = await q.saveRoutine({ name: ' Sunday reset ', steps: 'tidy', createdBy: null })
     expect(first).toMatchObject({ replaced: false, row: { name: 'Sunday reset', steps: 'tidy' } })
@@ -977,17 +792,6 @@ describe('settings and the calendar token', () => {
     expect(second).toHaveLength(32)
     expect(second).not.toBe(first)
     expect(await q.calendarToken()).toBe(second)
-  })
-
-  it('keeps the previous tick beside the latest, so the cadence can be read off the pair', async () => {
-    const first = new Date('2026-09-14T09:00:01Z')
-    const second = new Date('2026-09-14T10:00:00Z')
-    await q.recordTick(first)
-    expect(await q.getSetting('last_tick_at')).toBe(first.toISOString())
-    expect(await q.getSetting('prev_tick_at')).toBeNull()
-    await q.recordTick(second)
-    expect(await q.getSetting('last_tick_at')).toBe(second.toISOString())
-    expect(await q.getSetting('prev_tick_at')).toBe(first.toISOString())
   })
 })
 

@@ -27,9 +27,6 @@ const asMember = async () => {
   await createSession({ email: 'ada@hearth.example', name: 'Ada', provider: 'google', role: 'member' })
 }
 
-const job = (memberId: number | null, extra: Partial<Parameters<typeof q.addAutomation>[0]> = {}) =>
-  q.addAutomation({ memberId, label: 'bins', cronExpr: '0 19 * * 1', instruction: 'x', nextRunAt: new Date('2026-09-07T09:00:00Z'), ...extra })
-
 beforeEach(async () => {
   vi.clearAllMocks()
   jar.store.clear()
@@ -122,76 +119,24 @@ describe('the family API', () => {
       expect(await q.listFamilyEvents(new Date('2030-09-01'), new Date('2030-09-30'))).toHaveLength(1)
     })
 
+    it('looks for a clash on the day in the zone the dashboard holds, on an instance still carrying the deployed one', async () => {
+      await asMember()
+      await setSecret('TIMEZONE', 'Europe/London', 'ada@hearth.example')
+      // What an instance that has not read the store since the change still holds.
+      process.env.TIMEZONE = 'Australia/Melbourne'
+      // 9am on 10 December in London, and half past eleven that night: one day
+      // in London, two in Melbourne.
+      const p = await q.addProposal({ title: 'Nativity play', startsAt: new Date('2030-12-10T09:00:00Z'), endsAt: new Date('2030-12-10T10:00:00Z') })
+      await q.addFamilyEvent({ title: 'Late flight', startsAt: new Date('2030-12-10T23:30:00Z'), endsAt: new Date('2030-12-11T01:00:00Z') })
+      const held = await (await post({ action: 'accept_proposal', id: p.id })).json()
+      expect(held).toMatchObject({ status: 'needs_confirmation', clashes: [expect.objectContaining({ title: 'Late flight' })] })
+    })
+
     it('says there is no such proposal', async () => {
       await asMember()
       const res = await post({ action: 'accept_proposal', id: 999 })
       expect(res.status).toBe(409)
       expect((await res.json()).reason).toContain('There is no proposal 999')
-    })
-  })
-
-  describe("a member's own reminders", () => {
-    it('pause and resume, recomputing the next run', async () => {
-      await asMember()
-      const a = await job(ada.id)
-      await post({ action: 'pause_automation', id: a.id, enabled: false })
-      expect((await q.getAutomation(a.id))!.enabled).toBe(false)
-      await post({ action: 'pause_automation', id: a.id, enabled: true })
-      const resumed = (await q.getAutomation(a.id))!
-      expect(resumed.enabled).toBe(true)
-      expect(resumed.nextRunAt.getTime()).toBeGreaterThan(Date.now())
-      expect((await post({ action: 'pause_automation', id: 999, enabled: false })).status).toBe(404)
-    })
-
-    it("are theirs alone: another member's, or nobody's, cannot be paused or deleted", async () => {
-      await asMember()
-      const sam = await add('Sam')
-      const theirs = await job(sam.id)
-      const nobodys = await job(null)
-      for (const a of [theirs, nobodys]) {
-        expect((await post({ action: 'pause_automation', id: a.id, enabled: false })).status).toBe(404)
-        expect((await post({ action: 'delete_automation', id: a.id })).status).toBe(404)
-        expect((await q.getAutomation(a.id))!.enabled).toBe(true)
-      }
-    })
-
-    it('resume on the zone the dashboard holds, on an instance still carrying the deployed one', async () => {
-      await asMember()
-      await setSecret('TIMEZONE', 'Europe/London', 'ada@hearth.example')
-      // What an instance that has not read the store since the change still holds.
-      process.env.TIMEZONE = 'Australia/Melbourne'
-      const a = await job(ada.id, { label: 'wake up', cronExpr: '0 7 * * *' })
-      await post({ action: 'pause_automation', id: a.id, enabled: false })
-      await post({ action: 'pause_automation', id: a.id, enabled: true })
-      const next = (await q.getAutomation(a.id))!.nextRunAt
-      const londonHour = new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/London', hour: '2-digit', hourCycle: 'h23' }).format(next)
-      expect(londonHour).toBe('07')
-    })
-
-    it('are deleted for good', async () => {
-      await asMember()
-      const a = await job(ada.id, { label: 'gone' })
-      expect((await post({ action: 'delete_automation', id: a.id })).status).toBe(200)
-      expect(await q.getAutomation(a.id)).toBeUndefined()
-      expect((await post({ action: 'delete_automation', id: a.id })).status).toBe(404)
-    })
-
-    it('report one that vanished between being found and being deleted', async () => {
-      await asMember()
-      const a = await job(ada.id, { label: 'gone' })
-      vi.spyOn(q, 'deleteAutomation').mockResolvedValueOnce(false)
-      const res = await post({ action: 'delete_automation', id: a.id })
-      expect(res.status).toBe(404)
-      expect((await res.json()).error).toBe(`No reminder ${a.id}.`)
-    })
-
-    it('resume a paused one-off at its own time, not a year on', async () => {
-      await asMember()
-      const at = new Date(Date.now() + 5 * 86_400_000)
-      const once = await job(ada.id, { label: 'plumber', cronExpr: '0 17 1 1 *', nextRunAt: at, repeat: 'once' })
-      await post({ action: 'pause_automation', id: once.id, enabled: false })
-      await post({ action: 'pause_automation', id: once.id, enabled: true })
-      expect((await q.getAutomation(once.id))!.nextRunAt.getTime()).toBe(at.getTime())
     })
   })
 
@@ -246,12 +191,10 @@ describe('the family API', () => {
     expect((await post({ action: 'toggle_goal_step', id: 999, done: true })).status).toBe(404)
   })
 
-  it("closes a goal as done or dropped, once, ending its check-ins, and leaves another member's alone", async () => {
+  it("closes a goal as done or dropped, once, and leaves another member's alone", async () => {
     await asMember()
     const sam = await add('Sam')
-    const check = await job(ada.id, { label: 'Goal check-in: Trip', cronExpr: '0 19 * * 0' })
     const trip = await q.createGoal({ memberId: ada.id, title: 'Trip' })
-    await q.updateGoal(trip.id, { automationId: check.id })
     const theirs = await q.createGoal({ memberId: sam.id, title: 'Private' })
     const mine = await q.createGoal({ memberId: ada.id, title: 'Mine' })
 
@@ -259,7 +202,6 @@ describe('the family API', () => {
     const res = await post({ action: 'close_goal', id: trip.id, status: 'done' })
     expect(await res.json()).toEqual({ ok: true, closed: 'Trip', status: 'done' })
     expect(await q.getGoal(trip.id)).toMatchObject({ status: 'done' })
-    expect(await q.getAutomation(check.id)).toBeUndefined()
     expect((await post({ action: 'close_goal', id: trip.id, status: 'dropped' })).status).toBe(404)
 
     expect((await post({ action: 'close_goal', id: theirs.id, status: 'dropped' })).status).toBe(404)
@@ -310,13 +252,13 @@ describe('the family API', () => {
     })
   })
 
-  it('lists the helpers on Home, and lets any member let one go', async () => {
+  it('knows nothing of reminders or helpers', async () => {
     await asMember()
-    const chef = (await q.addHelper({ name: 'Chef', role: 'Plans meals. Keeps to allergies.', createdBy: null }))!
-    expect((await gatherFamilyStats()).helpers).toEqual([{ id: chef.id, name: 'Chef', role: 'Plans meals.' }])
-    expect(await (await post({ action: 'remove_helper', id: chef.id })).json()).toEqual({ ok: true, removed: 'Chef' })
-    expect((await post({ action: 'remove_helper', id: chef.id })).status).toBe(404)
-    expect((await gatherFamilyStats()).helpers).toEqual([])
+    for (const action of ['pause_automation', 'delete_automation', 'remove_helper']) {
+      const res = await post({ action, id: 1, enabled: true })
+      expect(res.status, action).toBe(400)
+      expect((await res.json()).error).toBe(`Unknown action "${action}".`)
+    }
   })
 
   it('ticks, unticks, deletes and adds list items', async () => {

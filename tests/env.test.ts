@@ -1,8 +1,8 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import * as env from '@/lib/env'
-import { required, optional, appUrl, idSet, reasoningLevel, timezone, isTimeZone, canonicalTimeZone, isAssistantName, assistantName, language, units } from '@/lib/env'
+import { required, optional, appUrl, idSet, timezone, isTimeZone, canonicalTimeZone, units } from '@/lib/env'
 
-const KEYS = ['APP_URL', 'VERCEL_PROJECT_PRODUCTION_URL', 'VERCEL_URL', 'SOME_KEY', 'LLM_REASONING']
+const KEYS = ['APP_URL', 'VERCEL_PROJECT_PRODUCTION_URL', 'VERCEL_URL', 'SOME_KEY']
 
 beforeEach(() => {
   for (const k of KEYS) delete process.env[k]
@@ -101,54 +101,22 @@ describe('idSet', () => {
   })
 })
 
-describe('reasoningLevel', () => {
-  it('returns the level when it is one of the known ones', () => {
-    process.env.LLM_REASONING = 'high'
-    expect(reasoningLevel()).toBe('high')
-  })
-
-  it('is undefined when unset or not a recognised level', () => {
-    expect(reasoningLevel()).toBeUndefined()
-    process.env.LLM_REASONING = 'extreme'
-    expect(reasoningLevel()).toBeUndefined()
+describe('what is left of the chat and the scheduled jobs', () => {
+  it('has no persona, call by name, ambient chatter, assistant name, report language or model reasoning', () => {
+    for (const gone of ['assistantPersona', 'opensWithName', 'ambientMode', 'assistantName', 'isAssistantName', 'language', 'reasoningLevel']) {
+      expect(env, gone).not.toHaveProperty(gone)
+    }
   })
 })
 
-describe("the assistant's name", () => {
+describe('units', () => {
   beforeEach(() => {
-    delete process.env.ASSISTANT_NAME
-  })
-
-  it('is Hearth until the household names it, and only by a name it can go by', () => {
-    expect(assistantName()).toBe('Hearth')
-    process.env.ASSISTANT_NAME = ' Pip '
-    expect(assistantName()).toBe('Pip')
-    process.env.ASSISTANT_NAME = 'R2-D2!'
-    expect(assistantName()).toBe('Hearth')
-  })
-
-  it('takes one or two words of letters, in any script', () => {
-    for (const ok of ['Pip', 'Aunty Bot', "O'Brien", 'Zoë', 'ハル']) expect(isAssistantName(ok), ok).toBe(true)
-    for (const bad of ['', 'a b c', 'Pip!', '42', 'x'.repeat(25), '-Pip']) expect(isAssistantName(bad), bad).toBe(false)
-  })
-
-  it('has nothing left of a chat persona, a call by name or ambient chatter', () => {
-    for (const gone of ['assistantPersona', 'opensWithName', 'ambientMode']) expect(env, gone).not.toHaveProperty(gone)
-  })
-})
-
-describe('how reports are written', () => {
-  beforeEach(() => {
-    delete process.env.LANGUAGE
     delete process.env.UNITS
   })
 
-  it('is Australian English in metric until the household says otherwise', () => {
-    expect(language()).toBe('Australian English')
+  it('is metric until the household says otherwise', () => {
     expect(units()).toBe('metric')
-    process.env.LANGUAGE = 'German'
     process.env.UNITS = 'Imperial'
-    expect(language()).toBe('German')
     expect(units()).toBe('imperial')
   })
 })

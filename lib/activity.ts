@@ -9,8 +9,8 @@ import { describeError } from './errors'
  * recent_activity.
  */
 
-/** How a change was asked for: through a member's MCP client, by one of their scheduled jobs, or with a click on Home. */
-export type ActivityVia = 'mcp' | 'watcher' | 'web'
+/** How a change was asked for: through a member's MCP client, or with a click on Home. */
+export type ActivityVia = 'mcp' | 'web'
 
 type Fields = Record<string, unknown>
 
@@ -44,16 +44,10 @@ const LINES: Record<string, (input: Fields, result: Fields) => string> = {
   jira_update_issue: (i) => `changed ${text(i.key)} on the board`,
   jira_move_issue: (i) => `moved ${text(i.key)} to ${text(i.status)}`,
   jira_comment: (i) => `commented on ${text(i.key)}`,
-  create_automation: (i, r) => `set up ${quoted(i.label)}${r.next_run_local ? `, first ${text(r.next_run_local)}` : ''}`,
-  delete_automation: (i) => `deleted automation ${text(i.id)}`,
   create_goal: (i, r) => `started the goal ${quoted(r.title ?? i.title)}${Array.isArray(i.steps) && i.steps.length ? ` with ${i.steps.length} steps` : ''}`,
   update_goal: (i, r) => `goal ${quoted(r.title ?? i.id)}: ${several(r.changed) || 'changed'}`,
-  create_helper: (i, r) => `added the helper ${text(r.helper) || text(i.name)}`,
-  remove_helper: (i, r) => `removed the helper ${text(r.removed) || text(i.name)}`,
-  hand_off: (i, r) => `handed ${quoted(i.task)} to ${text(r.handed_to) || text(i.helper)}${r.runs_local ? `, for ${text(r.runs_local)}` : ''}`,
   save_routine: (i, r) => `${r.replaced ? 'changed' : 'kept'} the routine ${quoted(r.routine ?? i.name)}`,
   delete_routine: (i, r) => `forgot the routine ${quoted(r.deleted ?? i.name)}`,
-  pause_automation: (i) => `${i.enabled ? 'resumed' : 'paused'} automation ${text(i.id)}`,
 }
 
 export function describeWrite(tool: string, input: unknown, result: unknown): string {

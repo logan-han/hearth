@@ -70,43 +70,7 @@ export function isTimeZone(value: string): boolean {
   return canonicalTimeZone(value) !== null
 }
 
-/** The language and spelling reports are written in. The household's, not a constant; read at call time. */
-export function language(): string {
-  return process.env.LANGUAGE || 'Australian English'
-}
-
 /** 'metric' unless the household explicitly chooses imperial. */
 export function units(): 'metric' | 'imperial' {
   return (process.env.UNITS ?? '').toLowerCase() === 'imperial' ? 'imperial' : 'metric'
-}
-
-const REASONING_LEVELS = ['none', 'minimal', 'low', 'medium', 'high'] as const
-export type ReasoningLevel = (typeof REASONING_LEVELS)[number]
-
-/**
- * How hard the model may think before answering, passed through as the
- * OpenAI-compatible `reasoning_effort`. Unset means the provider's default.
- * Gemini's compatibility layer silently ignores values it does not know and
- * cannot switch thinking off on Gemini 3 models, so treat a change here as
- * something to verify from token counts, not assume.
- */
-export function reasoningLevel(): ReasoningLevel | undefined {
-  const v = (process.env.LLM_REASONING ?? '').trim().toLowerCase()
-  return (REASONING_LEVELS as readonly string[]).includes(v) ? (v as ReasoningLevel) : undefined
-}
-
-const DEFAULT_NAME = 'Hearth'
-
-/**
- * A name Hearth can go by: one or two words of letters, so a helper can never
- * be given it and a report reads naturally with it.
- */
-export function isAssistantName(value: string): boolean {
-  return /^\p{L}[\p{L}'-]*(?: \p{L}[\p{L}'-]*)?$/u.test(value.trim()) && value.trim().length <= 24
-}
-
-/** What Hearth calls itself; Hearth unless the household has named it. A name that would not pass is not used. */
-export function assistantName(): string {
-  const value = process.env.ASSISTANT_NAME?.trim()
-  return value && isAssistantName(value) ? value : DEFAULT_NAME
 }

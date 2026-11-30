@@ -62,24 +62,24 @@ describe('each test', () => {
   })
 
   it('may change the schema', async () => {
-    await db().execute(sql`drop table model_events`)
+    await db().execute(sql`drop table routines`)
     await db().execute(sql`alter table members add constraint no_one_for_test check (false)`)
     before = client
   })
 
   it('starts from the schema as migrated, on a database built afresh', async () => {
     expect(client).not.toBe(before)
-    await expect(db().execute(sql`select count(*) from model_events`)).resolves.toBeTruthy()
+    await expect(db().execute(sql`select count(*) from routines`)).resolves.toBeTruthy()
     expect((await add('Rowan')).id).toBe(1)
   })
 
   it('keeps the database when a schema change was rolled back', async () => {
-    await client.exec(`begin; drop table model_events; rollback;`)
+    await client.exec(`begin; drop table routines; rollback;`)
     before = client
   })
 
   it('so the next test reuses it', async () => {
     expect(client).toBe(before)
-    await expect(db().execute(sql`select count(*) from model_events`)).resolves.toBeTruthy()
+    await expect(db().execute(sql`select count(*) from routines`)).resolves.toBeTruthy()
   })
 })
