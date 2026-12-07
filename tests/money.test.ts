@@ -42,14 +42,23 @@ describe('configuration', () => {
   it('says so rather than throwing when PocketSmith is not configured', async () => {
     delete process.env.POCKETSMITH_DEVELOPER_KEY
     expect(ps.pocketsmithConfigured()).toBe(false)
-    for (const name of ['list_bank_accounts', 'list_transactions', 'spending_summary', 'budget_summary', 'recurring_payments']) {
-      expect(String((await call(name, {})).error)).toBe('PocketSmith is not configured.')
+    const asked: Record<string, unknown> = {
+      list_bank_accounts: {}, list_transactions: {}, spending_summary: {}, budget_summary: {}, recurring_payments: {}, list_categories: {},
+      update_transaction: { id: 1, note: 'x' },
+      add_transaction: { account: 'Cash', payee: 'Fete', amount: 5 },
+      add_category_rule: { payee_matches: 'Woolworths', category: 'Groceries' },
+    }
+    for (const [name, args] of Object.entries(asked)) {
+      expect(String((await call(name, args)).error), name).toBe('PocketSmith is not configured.')
     }
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
   it('has no tool left for a feed it no longer reads', () => {
-    expect(Object.keys(moneyTools(ctx)).sort()).toEqual(['budget_summary', 'list_bank_accounts', 'list_transactions', 'recurring_payments', 'spending_summary'])
+    expect(Object.keys(moneyTools(ctx)).sort()).toEqual([
+      'add_category_rule', 'add_transaction', 'budget_summary', 'list_bank_accounts', 'list_categories', 'list_transactions',
+      'recurring_payments', 'spending_summary', 'update_transaction',
+    ])
   })
 })
 
@@ -285,7 +294,7 @@ describe('list_transactions', () => {
     expect(asked().searchParams.get('end_date')).toBe('2026-08-27')
     const txns = r.transactions as Record<string, unknown>[]
     expect(txns.map((t) => t.payee)).toEqual(['Bunnings', 'Ada Fixture', 'Petrol', 'Coles', 'Sugar Cafe'])
-    expect(txns[4]).toEqual({ date: '2026-08-03', payee: 'Sugar Cafe', amount: '-$42.50', category: 'Restaurants/Dining', account: 'Spending', note: 'for Ada' })
+    expect(txns[4]).toEqual({ id: 1, date: '2026-08-03', payee: 'Sugar Cafe', amount: '-$42.50', category: 'Restaurants/Dining', account: 'Spending', note: 'for Ada' })
     expect(txns[3]).toMatchObject({ memo: 'split with ada', labels: ['groceries'] })
     expect(txns[0]).toMatchObject({ category: 'Uncategorised', amount: '-$15.00' })
     expect(txns[1]).toMatchObject({ amount: '$42.50', transfer: true })
@@ -359,7 +368,13 @@ describe('pocketsmith client', () => {
           { id: 2, title: 'Wise', type: 'bank', current_balance: null, currency_code: 'usd', current_balance_date: null },
         ])
       }
-      if (u.includes('/categories')) return json([{ title: 'Supermarket' }, { title: 'Transport' }])
+      if (u.includes('/categories')) {
+        return json([
+          { id: 1, title: 'Food', refund_behaviour: 'credits_are_refunds', children: [{ id: 2, title: 'Supermarket', refund_behaviour: 'credits_are_refunds', children: [] }] },
+          { id: 3, title: 'Transfers', is_transfer: true, children: null },
+          { id: 4, title: 'Salary', refund_behaviour: 'debits_are_deductions' },
+        ])
+      }
       if (u.includes('/budget_summary')) {
         return json({
           income: { total_actual_amount: 1000, total_forecast_amount: 900, currency_code: 'aud' },
@@ -396,8 +411,13 @@ describe('pocketsmith client', () => {
     expect(rows[1].balance).toBeNull()
   })
 
-  it('lists category titles', async () => {
-    expect(await ps.listCategories()).toEqual(['Supermarket', 'Transport'])
+  it('lists every category, each child after its parent and named by its place under it', async () => {
+    expect(await ps.listCategories()).toEqual([
+      { id: 1, title: 'Food', path: 'Food', isTransfer: false, kind: 'expense' },
+      { id: 2, title: 'Supermarket', path: 'Food > Supermarket', isTransfer: false, kind: 'expense' },
+      { id: 3, title: 'Transfers', path: 'Transfers', isTransfer: true, kind: null },
+      { id: 4, title: 'Salary', path: 'Salary', isTransfer: false, kind: 'income' },
+    ])
   })
 
   it('reports budget actual against forecast', async () => {

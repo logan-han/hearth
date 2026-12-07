@@ -20,6 +20,13 @@ const text = (v: unknown) => (typeof v === 'string' ? v.trim() : typeof v === 'n
 const quoted = (v: unknown) => `"${text(v).slice(0, 80)}"`
 const several = (v: unknown) => (Array.isArray(v) ? v.map(text).filter(Boolean).join(', ') : text(v))
 const listName = (v: unknown) => text(v) || 'shopping'
+const fields = (v: unknown): Fields => (v && typeof v === 'object' ? (v as Fields) : {})
+
+/** A changed transaction's fields, read as words, its new category by name. */
+function transactionChanges(changed: unknown, txn: Fields): string {
+  if (!Array.isArray(changed)) return ''
+  return changed.map((f) => (f === 'category' ? `category to ${text(txn.category)}` : text(f).replace(/_/g, ' '))).join(', ')
+}
 
 /** How each write reads, from what it was asked and what came back. */
 const LINES: Record<string, (input: Fields, result: Fields) => string> = {
@@ -39,6 +46,16 @@ const LINES: Record<string, (input: Fields, result: Fields) => string> = {
   unsure: (i) => `asked the family ${quoted(i.question)}`,
   answer_question: (i, r) => (r.kept ? `kept ${quoted(r.kept)}` : `settled question ${text(i.id)}`),
   create_calendar_event: (i) => `added ${quoted(i.title)} to a personal calendar`,
+  update_transaction: (i, r) => {
+    const txn = fields(r.transaction)
+    const what = transactionChanges(r.changed, txn)
+    return `changed ${quoted(txn.payee ?? `transaction ${text(i.id)}`)}${txn.date ? ` of ${text(txn.date)}` : ''} in PocketSmith${what ? `: ${what}` : ''}`
+  },
+  add_transaction: (i, r) => {
+    const txn = fields(r.transaction)
+    return `added ${quoted(txn.payee ?? i.payee)}${txn.amount ? `, ${text(txn.amount)},` : ''} to ${text(r.account ?? i.account)} in PocketSmith`
+  },
+  add_category_rule: (i, r) => `had PocketSmith file payees matching ${quoted(r.payee_matches ?? i.payee_matches)} under ${text(r.category ?? i.category)}`,
   notion_append_to_page: () => 'added to a Notion page',
   jira_create_issue: (i, r) => `added ${text(r.key)} ${quoted(r.summary ?? i.summary)} to the board`,
   jira_update_issue: (i) => `changed ${text(i.key)} on the board`,

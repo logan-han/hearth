@@ -88,9 +88,9 @@ export function allToolNames(): ToolName[] {
 }
 
 /**
- * Tools that change something: the calendar, a list, memory, the board, a
- * goal, a routine. Each one that goes through is kept on its member's record
- * of what was changed.
+ * Tools that change something: the calendar, a list, memory, the money feed,
+ * the board, a goal, a routine. Each one that goes through is kept on its
+ * member's record of what was changed.
  */
 export const WRITE_TOOLS: ReadonlySet<ToolName> = new Set<ToolName>([
   'add_family_event', 'update_family_event', 'cancel_family_event',
@@ -98,6 +98,7 @@ export const WRITE_TOOLS: ReadonlySet<ToolName> = new Set<ToolName>([
   'add_to_list', 'check_off_list', 'remove_from_list', 'clear_list',
   'remember', 'forget', 'unsure', 'answer_question',
   'create_calendar_event',
+  'update_transaction', 'add_transaction', 'add_category_rule',
   'notion_append_to_page', 'jira_create_issue', 'jira_update_issue', 'jira_move_issue', 'jira_comment',
   'create_goal', 'update_goal',
   'save_routine', 'delete_routine',

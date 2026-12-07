@@ -255,7 +255,7 @@ voids every key. Keys issued before keys were made on the web had the same forma
 and were carried over, labelled "Key from before keys were made on the web";
 revoke them on Home once their clients have a new one.
 
-A client is handed all 54 tools at once, and `hearth_context` beside them.
+A client is handed all 58 tools at once, and `hearth_context` beside them.
 `hearth_context` is the first call to make: who it is acting as, the household
 clock, the family and their linked accounts, the facts on file, the event
 proposals and open questions with the ids the other tools want, your goals and
@@ -373,13 +373,15 @@ above it. A page without one says so, and `read_url` reads it as a page instead.
 
 ## Money
 
-One optional integration, read-only and household-wide: **PocketSmith**
+One optional integration, household-wide: **PocketSmith**
 (`POCKETSMITH_DEVELOPER_KEY`), the categorised view across every account connected
-there, plus budgets. It is the only bank feed.
+there, plus budgets. It is the only bank feed, and a member's client can tidy it as
+well as read it (see [Changing transactions](#changing-transactions)).
 
-`list_transactions` lists them one by one, each with what the household wrote on it
-in PocketSmith (its note, memo and labels), and a search finds a word in any of those
-as well as in the payee, category or account. Spending summaries **exclude
+`list_transactions` lists them one by one, each with its id and what the household
+wrote on it in PocketSmith (its note, memo and labels), and a search finds a word in
+any of those as well as in the payee, category or account; `only` narrows it to the
+uncategorised or those still to review. Spending summaries **exclude
 transfers**, and spend is reckoned the way PocketSmith reckons it, by the side of the
 ledger each category keeps: a payment filed under an income category (a tax payment,
 say) is a deduction from income, never spend. Either follows every page of the
@@ -397,6 +399,32 @@ budgeted. `budget_summary` names three states exactly, and never confuses them:
 
 Each category's position says which, and the result lists `over_budget`,
 `nothing_left_after_rollover` and `no_budget_set` together, worked out in code.
+
+### Changing transactions
+
+Any member's client can change what PocketSmith holds, and each change goes on that
+member's record:
+
+- `update_transaction` changes one transaction, by the id `list_transactions` gives
+  it: its category, note, labels (put on or taken off, beside the rest), payee,
+  whether it is a transfer, and whether it still needs review. Only what is given
+  changes, `was` says what each changed field held before, and a change to what is
+  already so is `skipped`.
+- `add_transaction` records one no bank feed brings in, such as cash, in a named
+  account. One with the same payee, amount and date already in that account is
+  taken to be the same, and nothing is added unless the call says it is another.
+- `add_category_rule` has PocketSmith file every payee matching some words under one
+  category, from now on and, unless told otherwise, the uncategorised ones already
+  there. PocketSmith's API can make a rule but never change or remove one, so words
+  that already have a rule under another category are refused rather than given a
+  second; the same words under the same category change nothing.
+- `list_categories` lists the categories by the names these take.
+
+A category is named as PocketSmith has it, by its title or with the ones above it
+(`Food > Groceries`). A name that matches none, or more than one, is refused with the
+names it could be; it is never stretched to the nearest, since a transaction filed
+under the wrong category reads as right ever after. There is **no delete**, and
+budgets are set in PocketSmith.
 
 ### Subscriptions and bills
 

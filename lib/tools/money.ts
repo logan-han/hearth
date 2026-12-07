@@ -1,17 +1,108 @@
 import { tool } from 'ai'
 import { z } from 'zod'
 import * as ps from '../providers/pocketsmith'
-import type { PsCategoryBudget, PsTransaction } from '../providers/pocketsmith'
+import type { PsCategory, PsCategoryBudget, PsTransaction, PsTransactionAccount, PsTransactionChange } from '../providers/pocketsmith'
 import { localDateKey } from '../cron'
 import { findRecurring, daysBetween, MONTH_OF_CHANGES } from '../recurring'
 import { timezone } from '../env'
-import type { ToolContext } from './context'
+import { writeFailure, type ToolContext } from './context'
 import { describeError } from '../errors'
 
 const money = (n: number, currency = 'AUD') =>
   new Intl.NumberFormat('en-AU', { style: 'currency', currency }).format(n)
 
 const DATE = z.string().describe(`Date as YYYY-MM-DD, in ${timezone()}`)
+
+/** A date a write sends, held to YYYY-MM-DD so PocketSmith is never left to read another form as a date. */
+const WRITE_DATE = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'a date as YYYY-MM-DD').describe(`Date as YYYY-MM-DD, in ${timezone()}`)
+
+const NOT_CONFIGURED = 'PocketSmith is not configured.'
+
+/** How a category is named to the tools that take one. */
+const NAMED_CATEGORY = 'A category as PocketSmith names it, e.g. "Groceries", or with the ones above it, "Food > Groceries"; list_categories lists them'
+
+/** One transaction as the tools hand it over, with the id the tools that change it take. */
+const transactionView = (t: PsTransaction) => ({
+  id: t.id,
+  date: t.date,
+  payee: t.payee,
+  amount: money(t.amount),
+  category: t.category ?? 'Uncategorised',
+  account: t.account,
+  ...(t.note ? { note: t.note } : {}),
+  ...(t.memo ? { memo: t.memo } : {}),
+  ...(t.labels.length ? { labels: t.labels } : {}),
+  ...(t.isTransfer || t.categoryIsTransfer ? { transfer: true } : {}),
+  ...(t.needsReview ? { needs_review: true } : {}),
+})
+
+/** A name as it is matched: case, runs of spaces and the spaces around ">" aside. */
+const nameKey = (s: string) => s.toLowerCase().replace(/\s*>\s*/g, '>').replace(/\s+/g, ' ').trim()
+
+/**
+ * The category a name means: its whole path ("Food > Groceries") or its own
+ * title. A title two categories share is refused until it is named with the
+ * ones above it, and a name that matches none is never stretched to the
+ * nearest: a transaction filed under the wrong category reads as right ever after.
+ */
+export function findCategory(categories: PsCategory[], name: string): { category: PsCategory } | { error: string } {
+  const wanted = nameKey(name)
+  if (!wanted) return { error: 'Name a category.' }
+  const byPath = categories.filter((c) => nameKey(c.path) === wanted)
+  const matches = byPath.length ? byPath : categories.filter((c) => nameKey(c.title) === wanted)
+  if (matches.length === 1) return { category: matches[0] }
+  if (matches.length > 1) {
+    return { error: `More than one PocketSmith category is called "${name.trim()}": ${matches.map((c) => c.path).join('; ')}. Name it with the ones above it, as written here.` }
+  }
+  const near = categories.filter((c) => nameKey(c.path).includes(wanted))
+  return {
+    error: `No PocketSmith category is called "${name.trim()}". ${near.length ? `Nearest: ${near.map((c) => c.path).join('; ')}` : `Its categories: ${categories.map((c) => c.path).join('; ') || 'none'}`}.`,
+  }
+}
+
+/** The transaction account a name means: the one it names in full, or else the only one whose name holds it. */
+export function findAccount(accounts: PsTransactionAccount[], name: string): { account: PsTransactionAccount } | { error: string } {
+  const wanted = nameKey(name)
+  const whole = accounts.filter((a) => nameKey(a.name) === wanted)
+  const matches = whole.length ? whole : wanted ? accounts.filter((a) => nameKey(a.name).includes(wanted)) : []
+  if (matches.length === 1) return { account: matches[0] }
+  if (matches.length > 1) return { error: `"${name.trim()}" could be any of these PocketSmith accounts: ${matches.map((a) => a.name).join('; ')}. Give the whole name.` }
+  return { error: `No PocketSmith account is called "${name.trim()}". Its accounts: ${accounts.map((a) => a.name).join('; ') || 'none'}.` }
+}
+
+/** PocketSmith keeps a transaction's labels as one line with a comma between each, so a label can hold no comma, and a blank one is none. */
+function labelProblem(labels: string[]): string | null {
+  if (labels.some((l) => !l.trim())) return 'A label cannot be blank.'
+  const comma = labels.find((l) => l.includes(','))
+  return comma ? `PocketSmith keeps labels apart with commas, so "${comma}" cannot be one: give each label on its own.` : null
+}
+
+/** The labels after some are taken off and some put on, case aside; a label already there keeps its own spelling. */
+function relabel(current: string[], add: string[], remove: string[]): string[] {
+  const off = new Set(remove.map((l) => l.trim().toLowerCase()))
+  const out = current.filter((l) => !off.has(l.toLowerCase()))
+  for (const label of add.map((l) => l.trim())) {
+    if (!out.some((l) => l.toLowerCase() === label.toLowerCase())) out.push(label)
+  }
+  return out
+}
+
+/** Whole cents, so a sum that floating point spells $12.3499999 is the $12.35 it means. */
+const cents = (n: number) => Math.round(n * 100)
+
+/** What a new category rule files, in words, by how far back it reaches. */
+const RULE_FILES: Record<ps.RuleReach, string> = {
+  uncategorised: 'every match from now on, and those already there with no category',
+  all: 'every match from now on, and every one already there, whatever it was filed under',
+  new_only: 'every match from now on',
+}
+
+/**
+ * Beside a transaction left counted as a transfer by its category, whatever its
+ * own marking: PocketSmith takes a transfer category as a transfer either way.
+ */
+const stillATransfer = (t: PsTransaction) =>
+  `Its category, ${t.category}, is a transfer category, so summaries still leave it out: file it under another category for it to count.`
 
 type BudgetLine = Pick<PsCategoryBudget, 'budgeted' | 'forecast' | 'overBy' | 'underBy'>
 
@@ -82,7 +173,7 @@ export function moneyTools(ctx: ToolContext) {
         search: z.string().optional().describe('Only payees containing this'),
       }),
       execute: async ({ months, search }) => {
-        if (!ps.pocketsmithConfigured()) return { error: 'PocketSmith is not configured.' }
+        if (!ps.pocketsmithConfigured()) return { error: NOT_CONFIGURED }
         const end = localDateKey(ctx.now)
         const start = monthsBack(end, months ?? 12)
         try {
@@ -127,7 +218,7 @@ export function moneyTools(ctx: ToolContext) {
       description: 'Show the household bank accounts connected to PocketSmith and their balances.',
       inputSchema: z.object({}),
       execute: async () => {
-        if (!ps.pocketsmithConfigured()) return { error: 'PocketSmith is not configured.' }
+        if (!ps.pocketsmithConfigured()) return { error: NOT_CONFIGURED }
         try {
           return {
             accounts: (await ps.listAccounts()).map((a) => ({
@@ -144,18 +235,22 @@ export function moneyTools(ctx: ToolContext) {
 
     list_transactions: tool({
       description:
-        'List PocketSmith transactions one by one, across every account connected there: payee, amount, date, category, account, and the note, memo and labels written on each. ' +
-        'Use this for "what did we buy on the 16th", "show the ones with <name> in the note", "did that charge go through". ' +
+        'List PocketSmith transactions one by one, across every account connected there: payee, amount, date, category, account, and the note, memo and labels written on each, with the id update_transaction takes. ' +
+        'Use this for "what did we buy on the 16th", "show the ones with <name> in the note", "did that charge go through", "what still needs a category". ' +
         'search keeps only those whose payee, note, memo, labels, category or account contain it. total_in, total_out and net sum every match, transfers included, so what a set of transactions comes to is read from them, not added up.',
       inputSchema: z.object({
         from: DATE.optional().describe('Defaults to the first of this month'),
         to: DATE.optional().describe('Defaults to today'),
         search: z.string().optional().describe('A word or name to look for, such as one written in the notes; case is ignored'),
         account: z.string().optional().describe('Only the accounts whose name contains this'),
+        only: z
+          .enum(['uncategorised', 'needs_review'])
+          .optional()
+          .describe('Only those with no category, or only those PocketSmith marks as still to review'),
         limit: z.number().int().min(1).max(100).default(50).describe('How many to list; the totals count every match'),
       }),
-      execute: async ({ from, to, search, account, limit }) => {
-        if (!ps.pocketsmithConfigured()) return { error: 'PocketSmith is not configured.' }
+      execute: async ({ from, to, search, account, only, limit }) => {
+        if (!ps.pocketsmithConfigured()) return { error: NOT_CONFIGURED }
         // A range given only its end starts that month, not this one, which may come after it.
         const start = from ?? (to ? `${to.slice(0, 7)}-01` : currentMonth(ctx.now).start)
         const end = to ?? localDateKey(ctx.now)
@@ -168,9 +263,13 @@ export function moneyTools(ctx: ToolContext) {
             return { error: `No transactions from ${start} to ${end} in an account matching "${account}". Accounts with transactions then: ${names.join(', ') || 'none'}.` }
           }
           const needle = search?.trim().toLowerCase()
-          const matched = (needle ? inAccount.filter((t) => searchable(t).includes(needle)) : inAccount).sort((a, b) =>
-            b.date.localeCompare(a.date),
+          const kept = inAccount.filter(
+            (t) =>
+              (!needle || searchable(t).includes(needle)) &&
+              (only !== 'uncategorised' || t.category === null) &&
+              (only !== 'needs_review' || t.needsReview),
           )
+          const matched = kept.sort((a, b) => b.date.localeCompare(a.date))
           const totalIn = matched.filter((t) => t.amount > 0).reduce((s, t) => s + t.amount, 0)
           const totalOut = matched.filter((t) => t.amount < 0).reduce((s, t) => s - t.amount, 0)
           const shown = matched.slice(0, limit)
@@ -178,21 +277,12 @@ export function moneyTools(ctx: ToolContext) {
             from: start, to: end,
             ...(search ? { search } : {}),
             ...(account ? { account } : {}),
+            ...(only ? { only } : {}),
             matched: matched.length,
             ...(txns.length >= ps.MAX_TRANSACTIONS ? { incomplete: readShort(txns.length) } : {}),
             total_in: money(totalIn), total_out: money(totalOut), net: money(totalIn - totalOut),
             ...(shown.length < matched.length ? { more_not_shown: matched.length - shown.length } : {}),
-            transactions: shown.map((t) => ({
-              date: t.date,
-              payee: t.payee,
-              amount: money(t.amount),
-              category: t.category ?? 'Uncategorised',
-              account: t.account,
-              ...(t.note ? { note: t.note } : {}),
-              ...(t.memo ? { memo: t.memo } : {}),
-              ...(t.labels.length ? { labels: t.labels } : {}),
-              ...(t.isTransfer || t.categoryIsTransfer ? { transfer: true } : {}),
-            })),
+            transactions: shown.map(transactionView),
           }
         } catch (e) {
           return { error: describeError(e) }
@@ -209,7 +299,7 @@ export function moneyTools(ctx: ToolContext) {
         to: DATE.optional().describe('Defaults to the last day of this month'),
       }),
       execute: async ({ from, to }) => {
-        if (!ps.pocketsmithConfigured()) return { error: 'PocketSmith is not configured.' }
+        if (!ps.pocketsmithConfigured()) return { error: NOT_CONFIGURED }
         const month = currentMonth(ctx.now)
         const start = from ?? month.start
         const end = to ?? month.end
@@ -297,7 +387,7 @@ export function moneyTools(ctx: ToolContext) {
         'PocketSmith budget for a month: what was forecast against what actually happened.',
       inputSchema: z.object({ from: DATE.optional(), to: DATE.optional() }),
       execute: async ({ from, to }) => {
-        if (!ps.pocketsmithConfigured()) return { error: 'PocketSmith is not configured.' }
+        if (!ps.pocketsmithConfigured()) return { error: NOT_CONFIGURED }
         const month = currentMonth(ctx.now)
         try {
           const [s, perCategory] = await Promise.all([
@@ -366,6 +456,214 @@ export function moneyTools(ctx: ToolContext) {
           }
         } catch (e) {
           return { error: describeError(e) }
+        }
+      },
+    }),
+
+    list_categories: tool({
+      description:
+        'The categories PocketSmith files transactions under, each named the way update_transaction, add_transaction and add_category_rule take it, ' +
+        'with whether it holds income or spending, and whether it is a transfer category, which summaries leave out.',
+      inputSchema: z.object({}),
+      execute: async () => {
+        if (!ps.pocketsmithConfigured()) return { error: NOT_CONFIGURED }
+        try {
+          return {
+            categories: (await ps.listCategories()).map((c) => ({
+              category: c.path,
+              ...(c.kind ? { kind: c.kind } : {}),
+              ...(c.isTransfer ? { transfer: true } : {}),
+            })),
+          }
+        } catch (e) {
+          return { error: describeError(e) }
+        }
+      },
+    }),
+
+    update_transaction: tool({
+      description:
+        'Change one PocketSmith transaction, by the id list_transactions gives it: file it under another category, write its note, put labels on or take them off, ' +
+        'rename its payee, mark it a transfer or not, or mark it reviewed. Only what is given changes, and was says what each changed field held before. ' +
+        'To file every transaction from one payee under a category, those to come as well, use add_category_rule.',
+      inputSchema: z.object({
+        id: z.number().int().describe('The transaction id from list_transactions'),
+        category: z.string().nullable().optional().describe(`${NAMED_CATEGORY}. null leaves it uncategorised`),
+        note: z.string().nullable().optional().describe('Its note, in place of any note already there; null clears it'),
+        add_labels: z.array(z.string()).optional().describe('Labels to put on it, beside those it has'),
+        remove_labels: z.array(z.string()).optional().describe('Labels to take off it'),
+        payee: z.string().optional().describe('A new payee name'),
+        transfer: z.boolean().optional().describe("True when it only moved money between the household's own accounts, so summaries leave it out"),
+        needs_review: z.boolean().optional().describe('False marks it reviewed'),
+      }),
+      execute: async ({ id, category, note, add_labels, remove_labels, payee, transfer, needs_review }) => {
+        if (!ps.pocketsmithConfigured()) return { error: NOT_CONFIGURED }
+        if ([category, note, add_labels, remove_labels, payee, transfer, needs_review].every((v) => v === undefined)) {
+          return { error: 'Nothing to change: give a category, a note, labels to add or remove, a payee, transfer or needs_review.' }
+        }
+        const labelError = labelProblem([...(add_labels ?? []), ...(remove_labels ?? [])])
+        if (labelError) return { error: labelError }
+        if (payee !== undefined && !payee.trim()) return { error: 'A payee cannot be blank.' }
+        try {
+          const [current, categories] = await Promise.all([
+            ps.getTransaction(id),
+            typeof category === 'string' ? ps.listCategories() : Promise.resolve([] as PsCategory[]),
+          ])
+          // Each field is compared with what the transaction holds, so only a
+          // real difference is sent, and was says what each one held.
+          const change: PsTransactionChange = {}
+          const was: Record<string, unknown> = {}
+          if (category !== undefined) {
+            const found = category === null ? null : findCategory(categories, category)
+            if (found && 'error' in found) return { error: found.error }
+            const categoryId = found ? found.category.id : null
+            if (categoryId !== current.categoryId) {
+              change.categoryId = categoryId
+              was.category = current.category ?? 'Uncategorised'
+            }
+          }
+          if (note !== undefined && (note ?? '') !== (current.note ?? '')) {
+            change.note = note ?? ''
+            was.note = current.note
+          }
+          if (add_labels || remove_labels) {
+            const labels = relabel(current.labels, add_labels ?? [], remove_labels ?? [])
+            if (labels.length !== current.labels.length || labels.some((l, i) => l !== current.labels[i])) {
+              change.labels = labels
+              was.labels = current.labels
+            }
+          }
+          if (payee !== undefined && payee.trim() !== current.payee) {
+            change.payee = payee.trim()
+            was.payee = current.payee
+          }
+          if (transfer !== undefined && transfer !== current.isTransfer) {
+            change.isTransfer = transfer
+            was.transfer = current.isTransfer
+          }
+          if (needs_review !== undefined && needs_review !== current.needsReview) {
+            change.needsReview = needs_review
+            was.needs_review = current.needsReview
+          }
+          const changed = Object.keys(was)
+          const after = changed.length ? await ps.updateTransaction(id, change) : current
+          const transferNote = transfer === false && after.categoryIsTransfer ? { still_a_transfer: stillATransfer(after) } : {}
+          if (!changed.length) {
+            return { skipped: true, id, reason: 'It is already so, so nothing was changed.', transaction: transactionView(current), ...transferNote }
+          }
+          return { id, changed, was, transaction: transactionView(after), ...transferNote }
+        } catch (e) {
+          if (e instanceof ps.PocketSmithError && e.status === 404) {
+            return { error: `PocketSmith has no transaction ${id}: take the id from list_transactions.` }
+          }
+          return { error: describeError(e) }
+        }
+      },
+    }),
+
+    add_transaction: tool({
+      description:
+        'Record a transaction no bank feed brings into PocketSmith, such as cash spent, in one of its accounts. ' +
+        'An account with a bank feed brings in its own, so one added there as well is counted twice. ' +
+        'One with the same payee, amount and date already in that account is taken to be this one, and nothing is added unless another says it is a second.',
+      inputSchema: z.object({
+        account: z.string().describe('The account to put it in, as its transactions name it in list_transactions'),
+        payee: z.string().describe('Who was paid, or who paid'),
+        amount: z.number().positive().describe('How much, as a positive number'),
+        direction: z.enum(['spent', 'received']).default('spent'),
+        date: WRITE_DATE.optional().describe('YYYY-MM-DD; defaults to today'),
+        category: z.string().optional().describe(NAMED_CATEGORY),
+        note: z.string().optional(),
+        labels: z.array(z.string()).optional(),
+        transfer: z.boolean().default(false).describe("True when it only moved money between the household's own accounts"),
+        another: z
+          .boolean()
+          .default(false)
+          .describe('True to add it although one with the same payee, amount and date is already there, as a second of its own'),
+      }),
+      execute: async ({ account, payee, amount, direction, date, category, note, labels, transfer, another }) => {
+        if (!ps.pocketsmithConfigured()) return { error: NOT_CONFIGURED }
+        if (!payee.trim()) return { error: 'Say who was paid, or who paid: a payee cannot be blank.' }
+        const labelError = labelProblem(labels ?? [])
+        if (labelError) return { error: labelError }
+        const day = date ?? localDateKey(ctx.now)
+        const signed = ((direction === 'received' ? 1 : -1) * cents(amount)) / 100
+        try {
+          const [accounts, categories] = await Promise.all([
+            ps.listTransactionAccounts(),
+            category !== undefined ? ps.listCategories() : Promise.resolve([] as PsCategory[]),
+          ])
+          const where = findAccount(accounts, account)
+          if ('error' in where) return { error: where.error }
+          const filed = category === undefined ? null : findCategory(categories, category)
+          if (filed && 'error' in filed) return { error: filed.error }
+          if (!another) {
+            const sameDay = await ps.listTransactions({ startDate: day, endDate: day, accountId: where.account.id, limit: ps.MAX_TRANSACTIONS })
+            const same = sameDay.find((t) => cents(t.amount) === cents(signed) && nameKey(t.payee) === nameKey(payee))
+            if (same) {
+              return {
+                skipped: true,
+                id: same.id,
+                reason: `${where.account.name} already has ${same.payee}, ${money(same.amount)}, on ${day}, so nothing was added. If this is a second one, add it with another: true.`,
+                transaction: transactionView(same),
+              }
+            }
+          }
+          const made = await ps.createTransaction(where.account.id, {
+            payee: payee.trim(),
+            amount: signed,
+            date: day,
+            ...(filed ? { categoryId: filed.category.id } : {}),
+            ...(note?.trim() ? { note: note.trim() } : {}),
+            ...(labels?.length ? { labels: labels.map((l) => l.trim()) } : {}),
+            ...(transfer ? { isTransfer: true } : {}),
+          })
+          return { id: made.id, account: where.account.name, transaction: transactionView(made) }
+        } catch (e) {
+          return writeFailure(e)
+        }
+      },
+    }),
+
+    add_category_rule: tool({
+      description:
+        'Have PocketSmith file every transaction whose payee matches some words under one category: those still to come and, unless told otherwise, those already there with no category. ' +
+        'Use it for "always put Woolworths under Groceries". A rule is made here but changed or removed only in PocketSmith, so give the words and the category as asked.',
+      inputSchema: z.object({
+        payee_matches: z.string().describe('The words PocketSmith looks for in the payee, e.g. "Woolworths"'),
+        category: z.string().describe(NAMED_CATEGORY),
+        apply_to: z
+          .enum(['uncategorised', 'all', 'new_only'])
+          .default('uncategorised')
+          .describe(
+            'Which transactions already there it files as well: "uncategorised", those with no category; "all", every match, moving each from the category it is under now; "new_only", none of them',
+          ),
+      }),
+      execute: async ({ payee_matches, category, apply_to }) => {
+        if (!ps.pocketsmithConfigured()) return { error: NOT_CONFIGURED }
+        const words = payee_matches.trim()
+        if (!words) return { error: 'Give the words to look for in the payee.' }
+        try {
+          const [categories, rules] = await Promise.all([ps.listCategories(), ps.listCategoryRules()])
+          const found = findCategory(categories, category)
+          if ('error' in found) return { error: found.error }
+          const target = found.category
+          // A rule cannot be changed or removed through the API, so a second
+          // one for the same words is never made beside it.
+          const standing = rules.find((r) => nameKey(r.payeeMatches) === nameKey(words))
+          if (standing?.categoryId === target.id) {
+            return { skipped: true, rule_id: standing.id, reason: `PocketSmith already files payees matching "${standing.payeeMatches}" under ${target.path}, so no rule was added.` }
+          }
+          if (standing) {
+            const theirs = categories.find((c) => c.id === standing.categoryId)?.path ?? standing.category ?? 'another category'
+            return {
+              error: `PocketSmith already files payees matching "${standing.payeeMatches}" under ${theirs}. A rule cannot be changed from here: change or remove that one in PocketSmith first.`,
+            }
+          }
+          const rule = await ps.createCategoryRule({ categoryId: target.id, payeeMatches: words, reach: apply_to })
+          return { rule_id: rule.id, payee_matches: words, category: target.path, files: RULE_FILES[apply_to] }
+        } catch (e) {
+          return writeFailure(e)
         }
       },
     }),

@@ -200,7 +200,7 @@ export const SETTING_META: Record<
   },
   POCKETSMITH_DEVELOPER_KEY: {
     group: 'Money', label: 'PocketSmith key',
-    help: 'Transactions, categorised spending and budgets.',
+    help: 'Transactions, categorised spending and budgets; members can file, note and label transactions too.',
     link: { href: 'https://my.pocketsmith.com/security', text: 'PocketSmith security' },
   },
   NOTION_TOKEN: {
