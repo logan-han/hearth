@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { readFileSync, mkdtempSync, mkdirSync, copyFileSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -7,6 +7,11 @@ import { PGlite } from '@electric-sql/pglite'
 import { drizzle } from 'drizzle-orm/pglite'
 import { migrate } from 'drizzle-orm/pglite/migrator'
 import { sql } from 'drizzle-orm'
+
+// Each test here builds a database from the migrations in an in-process
+// Postgres, which on a shared CI runner takes close to the five seconds a test
+// is given by default.
+vi.setConfig({ testTimeout: 20_000 })
 
 /**
  * Until migration 0006 the README told households to `db:push` to the
