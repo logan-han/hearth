@@ -60,6 +60,7 @@ describe('describeWrite', () => {
       ['clear_list', { list: 'shopping' }, { list: 'shopping', cleared: 3 }, 'cleared 3 item(s) from the shopping list'],
       ['clear_list', {}, {}, 'cleared the ticked item(s) from the shopping list'],
       ['forget', { id: 9 }, {}, 'forgot fact 9'],
+      ['forget', { id: 9 }, { forgotten: 9, fact: 'Bin night is Tuesday' }, 'forgot "Bin night is Tuesday"'],
       ['unsure', { question: 'Who is Sam?' }, {}, 'asked the family "Who is Sam?"'],
       ['create_calendar_event', { title: 'Gym' }, {}, 'added "Gym" to a personal calendar'],
       [

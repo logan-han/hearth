@@ -326,6 +326,21 @@ arrangements. A member's client files one when asked ("remember that bin night i
 Monday") with `remember`, corrects one by passing the old id, and retires one with
 `forget`. A rewording of a fact already on file is turned away at write time.
 
+The facts and the lists are the family's shared memory: every member's client reads
+and changes the same ones, so none of them should keep a private copy that drifts
+from the others'. The server's instructions and `hearth_context` tell each client to
+file household facts and list changes in Hearth rather than in its own memory, to
+read them again rather than go by an earlier read, and to go by Hearth where its own
+memory disagrees. Writes settle on one answer rather than two:
+
+- A correction replaces only a fact still Known. When another client has corrected
+  or forgotten it since, nothing is filed, and the caller is shown the fact as it now
+  stands; of two corrections of one fact at once, one stands.
+- A correction filed without the old id that says a Known fact again but for a "not"
+  or a number retires it, as a yes to a question does.
+- Forgetting a fact already forgotten or corrected changes nothing, and says what
+  stands in its place.
+
 When a fact would be worth keeping but nobody has said who it is about, or it
 rests on a notice or a bill rather than on a person, a client puts it to the
 family with `unsure` instead of guessing. The next morning brief asks it once,
@@ -363,6 +378,21 @@ Lists are created on first mention and addressed by name, so "packing list" and
 ticks off "2L milk". `clear_list` removes only the ticked items unless told
 otherwise, which is the usual tidy-up after a shop. Home shows everything still to
 get and the ten most recently added ticked items; the rest are a click away.
+
+Like the facts, the lists are shared memory, written to by every member's client and
+by Home, often from a read that is out of date by then:
+
+- Something still to get is not added twice, from a client or from Home: the same
+  words, whatever the case, punctuation, plural or a "the", count as the same thing,
+  so "Eggs" is "eggs" but "2L milk" is not "milk". Something ticked off is added
+  again, as it is needed again.
+- Ticking off looks only among what is still to get, and putting back only among
+  what is ticked; a name someone else has already ticked off is reported as such
+  rather than ticked again.
+- Removing an id no longer on the list, or clearing a list with nothing ticked, says
+  it changed nothing.
+- Every write hands back the list as it now stands, so a client catches up with what
+  the others did.
 
 ## Recipes
 

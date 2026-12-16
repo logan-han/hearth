@@ -14,7 +14,7 @@ import { z } from 'zod'
 import { buildTools, allToolNames } from './tools'
 import type { ToolContext } from './tools/context'
 import {
-  listMemories, openQuestions, connectionsFor, allMembersWithLinks, pendingProposals, goalsIn, listRoutines,
+  listMemories, openQuestions, connectionsFor, allMembersWithLinks, pendingProposals, goalsIn, listRoutines, allLists,
 } from './db/queries'
 import { goalSummary } from './tools/goals'
 import { spanLabel } from './tools/familycal'
@@ -24,7 +24,7 @@ import { timezone, appUrl } from './env'
 import { describeError } from './errors'
 import type { Member } from './db/schema'
 
-export const SERVER_INFO = { name: 'hearth', version: '3.0.0' }
+export const SERVER_INFO = { name: 'hearth', version: '3.1.0' }
 
 /** The name of the tool that carries what a client needs before its first call. */
 export const CONTEXT_TOOL = 'hearth_context'
@@ -36,8 +36,16 @@ export const INSTRUCTIONS = [
   'You are calling as one member of that family, and every change is made in their name.',
   '',
   `Call ${CONTEXT_TOOL} first. It says who you are acting as, the household clock, the family and`,
-  'their linked accounts, the facts on file, and whatever is still open, with the ids the other',
-  'tools take. morning_brief and money_snapshot gather the day and the money in one call each.',
+  'their linked accounts, the shared lists, the facts on file, and whatever is still open, with the',
+  'ids the other tools take. morning_brief and money_snapshot gather the day and the money in one',
+  'call each.',
+  '',
+  "The lists and the facts are the family's shared memory: every member's assistant reads and changes",
+  'the same ones. Keep household facts and list items here, not in your own memory or notes, where the',
+  'rest of the family would never see them: remember files a fact, replaces corrects one, forget retires',
+  "one, and the list tools change a list. Other members' assistants change them between your calls, so",
+  'read a list or recall a fact again rather than going by an earlier read; where your own memory of',
+  'the household disagrees with Hearth, go by Hearth.',
   '',
   'Nothing is posted anywhere: what you are told is for you to pass on. Nothing is added behind',
   "the household's back either: propose_family_event puts an event to the family rather than",
@@ -72,7 +80,7 @@ export function descriptors(): Descriptor[] {
     {
       name: CONTEXT_TOOL,
       description:
-        'Who you are acting as, the household clock, the family and their linked accounts, the facts on file, ' +
+        'Who you are acting as, the household clock, the family and their linked accounts, the shared lists, the facts on file, ' +
         'the event proposals awaiting a yes, the questions still open, your goals and the routines. ' +
         'Read it before your first call; the ids the other tools take come from here.',
       inputSchema: z.object({}),
@@ -120,12 +128,13 @@ const FACTS_IN_CONTEXT = 50
 /**
  * Everything a client needs before its first call: who it acts as, the
  * household clock, the family and their linked accounts, what is waiting on
- * a yes, the open questions, the member's own goals, the routines and the
- * facts on file. Another member's goals are never in it.
+ * a yes, the open questions, the member's own goals, the routines, the shared
+ * lists and the facts on file. Another member's goals are never in it.
  */
 export async function context(member: Member, now: Date = new Date()): Promise<string> {
-  const [memories, questions, members, connections, proposals, goals, routines] = await Promise.all([
+  const [memories, lists, questions, members, connections, proposals, goals, routines] = await Promise.all([
     listMemories(FACTS_IN_CONTEXT).catch(() => []),
+    allLists().catch(() => []),
     openQuestions().catch(() => []),
     allMembersWithLinks().catch(() => []),
     connectionsFor(member.id).catch(() => []),
@@ -139,6 +148,11 @@ export async function context(member: Member, now: Date = new Date()): Promise<s
   const lines = [
     `You are acting as ${member.name}${member.isAdmin ? ', an admin of this household' : ''}.`,
     `NOW: ${formatLocal(now)} (${timezone()}).`,
+    // Said here as well as in the instructions, which not every client hands
+    // to its model: every client is told to read this first.
+    "The lists and facts are the family's shared memory, read and changed by every member's assistant: " +
+      'file household facts and list changes here rather than in your own memory, and read them again rather than ' +
+      'going by an earlier read, as others change them between your calls.',
   ]
   const family = members.filter((m) => m.allowed)
   if (family.length) {
@@ -176,6 +190,9 @@ export async function context(member: Member, now: Date = new Date()): Promise<s
   }
   if (routines.length) {
     lines.push(`Routines kept (run_routine by name when one is asked for, then carry out its steps): ${routines.map((r) => r.name).join('; ')}.`)
+  }
+  if (lists.length) {
+    lines.push(`Shared lists (show_list for what is on one): ${lists.map((l) => `${l.name} (${l.open} open)`).join('; ')}.`)
   }
   if (memories.length) {
     lines.push('Known household facts:')

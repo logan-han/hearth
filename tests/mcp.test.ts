@@ -63,6 +63,14 @@ describe('what a client is told before it calls anything', () => {
     expect(INSTRUCTIONS).not.toMatch(/chat/i)
   })
 
+  it("makes the lists and facts the family's one memory, over each client's own", () => {
+    const said = INSTRUCTIONS.replace(/\s+/g, ' ')
+    expect(said).toContain("the family's shared memory")
+    expect(said).toContain('not in your own memory or notes')
+    expect(said).toContain('rather than going by an earlier read')
+    expect(said).toContain('go by Hearth')
+  })
+
   it('gives the one line that adds a key to Claude Code', () => {
     expect(connectLine('5.abc.def')).toBe(
       'claude mcp add --transport http hearth https://hearth.example/api/mcp --header "Authorization: Bearer 5.abc.def"',
@@ -253,10 +261,26 @@ describe('the context a client reads first', () => {
   })
 
   it('carries what the household knows, ids and all', async () => {
-    const fact = await q.addMemory('Bin night is Monday', member.id, null)
+    const fact = await q.addMemory('Bin night is Monday', member.id)
     const result = await read()
     expect(result).toContain('Bin night is Monday')
     expect(result).toContain(`[${fact.id}]`)
+  })
+
+  it('says the lists and facts are shared, to be kept and read again here, even to a client that drops the instructions', async () => {
+    expect(await read()).toContain(
+      "The lists and facts are the family's shared memory, read and changed by every member's assistant: " +
+        'file household facts and list changes here rather than in your own memory',
+    )
+  })
+
+  it('names the shared lists with what is open on each, and leaves the line out when there are none', async () => {
+    expect(await read()).not.toContain('Shared lists')
+    const shopping = await q.findOrCreateList('shopping')
+    await q.addListItems(shopping.id, ['milk', 'eggs'])
+    await q.markListItems(shopping.id, ['eggs'], true)
+    await q.findOrCreateList('packing')
+    expect(await read()).toContain('Shared lists (show_list for what is on one): packing (0 open); shopping (1 open).')
   })
 
   it('still says who and when when the store cannot be read', async () => {
@@ -272,8 +296,30 @@ describe('the context a client reads first', () => {
   })
 
   it('is what hearth_context answers', async () => {
-    await q.addMemory('Bin night is Monday', member.id, null)
+    await q.addMemory('Bin night is Monday', member.id)
     expect(text(await callTool(CONTEXT_TOOL, {}, as(member)))).toContain('Bin night is Monday')
+  })
+})
+
+describe("the lists and facts every member's client shares", () => {
+  const json = async (name: string, input: unknown, m: Member) => JSON.parse(text(await callTool(name, input, as(m))))
+
+  it("keeps one item when two members' clients add the same thing, and tells the second it was there", async () => {
+    const ada = await add('Ada')
+    expect((await json('add_to_list', { items: ['milk'], list: 'shopping' }, member)).added).toEqual(['milk'])
+    const second = await json('add_to_list', { items: ['Milk', 'bread'], list: 'shopping' }, ada)
+    expect(second).toMatchObject({ added: ['bread'], already_on_list: ['milk'], open_count: 2 })
+    const items = await q.listContents((await q.findList('shopping'))!.id)
+    expect(items.map((i) => [i.content, i.addedBy])).toEqual([['milk', member.id], ['bread', ada.id]])
+  })
+
+  it("refuses one member's correction of a fact another member's client has corrected since", async () => {
+    const ada = await add('Ada')
+    const old = await q.addMemory('bin night is Tuesday', member.id)
+    await json('remember', { fact: 'bin night is Monday', replaces: old.id }, member)
+    const late = await json('remember', { fact: 'bin night is Wednesday', replaces: old.id }, ada)
+    expect(late).toMatchObject({ stored: false, changed_since_read: { now: { fact: 'bin night is Monday' } } })
+    expect((await q.listMemories()).map((m) => m.content)).toEqual(['bin night is Monday'])
   })
 })
 

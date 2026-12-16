@@ -359,11 +359,53 @@ describe('memories', () => {
 
   it('supersedes the old fact in the same step as storing the correction', async () => {
     const old = await q.addMemory('bin night is Tuesday')
-    const fresh = await q.addMemory('bin night is Monday', null, old.id)
+    const fresh = (await q.replaceMemory('bin night is Monday', null, old.id))!
     expect((await q.listMemories()).map((m) => m.id)).toEqual([fresh.id])
     const { db, schema } = await import('@/lib/db')
     const rows = await db().select().from(schema.memories)
     expect(rows.find((r) => r.id === old.id)?.supersededBy).toBe(fresh.id)
+  })
+
+  it('lets only one of two corrections of the same fact stand, and files nothing for the other', async () => {
+    const old = await q.addMemory('bin night is Tuesday')
+    const [a, b] = await Promise.all([
+      q.replaceMemory('bin night is Monday', null, old.id),
+      q.replaceMemory('bin night is Wednesday', null, old.id),
+    ])
+    expect([a, b].filter(Boolean)).toHaveLength(1)
+    expect((await q.listMemories()).map((m) => m.id)).toEqual([(a ?? b)!.id])
+  })
+
+  it('corrects nothing once the fact is forgotten, or was never there', async () => {
+    const old = await q.addMemory('bin night is Tuesday')
+    await q.deleteMemory(old.id)
+    expect(await q.replaceMemory('bin night is Monday', null, old.id)).toBeUndefined()
+    expect(await q.replaceMemory('bin night is Monday', null, 999)).toBeUndefined()
+    expect(await q.listMemories()).toEqual([])
+  })
+
+  it('puts the old fact back when the correction cannot be written', async () => {
+    const old = await q.addMemory('bin night is Tuesday')
+    const { db, __setDb } = await import('@/lib/db')
+    const real = db()
+    __setDb({ update: real.update.bind(real), insert: () => { throw new Error('disk full') } })
+    try {
+      await expect(q.replaceMemory('bin night is Monday', null, old.id)).rejects.toThrow('disk full')
+    } finally {
+      __setDb(real)
+    }
+    expect((await q.listMemories()).map((m) => m.id)).toEqual([old.id])
+  })
+
+  it('follows a fact through its corrections to what stands now, or says it stands itself', async () => {
+    const first = await q.addMemory('Ada wears size 7 shoes')
+    const second = (await q.replaceMemory('Ada wears size 8 shoes', null, first.id))!
+    const third = (await q.replaceMemory('Ada wears size 9 shoes', null, second.id))!
+    expect(await q.memoryFate(first.id)).toMatchObject({ row: { id: first.id }, current: { id: third.id } })
+    expect((await q.memoryFate(third.id))?.current).toBeUndefined()
+    await q.deleteMemory(third.id)
+    expect((await q.memoryFate(first.id))?.current).toBeUndefined()
+    expect(await q.memoryFate(999)).toBeUndefined()
   })
 })
 
@@ -564,9 +606,32 @@ describe('shared lists', () => {
   it('ticks off by substring and counts what is open', async () => {
     const l = await q.findOrCreateList('shopping')
     await q.addListItems(l.id, ['2L milk', 'eggs'])
-    const done = await q.markListItems(l.id, ['milk'], true)
-    expect(done.map((d) => d.content)).toEqual(['2L milk'])
+    const { changed, already } = await q.markListItems(l.id, ['milk'], true)
+    expect(changed.map((d) => d.content)).toEqual(['2L milk'])
+    expect(already).toEqual([])
     expect((await q.listContents(l.id)).filter((i) => !i.done)).toHaveLength(1)
+  })
+
+  it("ticks off what is still to get rather than last week's ticked item of the same name", async () => {
+    const l = await q.findOrCreateList('shopping')
+    await q.addListItems(l.id, ['milk'])
+    await q.markListItems(l.id, ['milk'], true)
+    await q.addListItems(l.id, ['2L milk'])
+    const { changed } = await q.markListItems(l.id, ['milk'], true)
+    expect(changed.map((d) => d.content)).toEqual(['2L milk'])
+    expect((await q.listContents(l.id)).every((i) => i.done)).toBe(true)
+  })
+
+  it('reports an item someone else already ticked off, or put back, rather than changing it again', async () => {
+    const l = await q.findOrCreateList('shopping')
+    await q.addListItems(l.id, ['milk', 'eggs'])
+    await q.markListItems(l.id, ['milk'], true)
+    const ticked = await q.markListItems(l.id, ['milk', 'eggs'], true)
+    expect(ticked.changed.map((d) => d.content)).toEqual(['eggs'])
+    expect(ticked.already.map((d) => d.content)).toEqual(['milk'])
+    await q.markListItems(l.id, ['eggs'], false)
+    const back = await q.markListItems(l.id, ['eggs'], false)
+    expect(back).toMatchObject({ changed: [], already: [{ content: 'eggs' }] })
   })
 
   it('sorts open items ahead of done ones', async () => {
@@ -579,14 +644,49 @@ describe('shared lists', () => {
   it('matches a needle longer than the item against the item it contains, and skips a blank needle', async () => {
     const l = await q.findOrCreateList('shopping')
     await q.addListItems(l.id, ['2L milk', 'eggs'])
-    const done = await q.markListItems(l.id, ['  ', '2L milk please'], true)
-    expect(done.map((d) => d.content)).toEqual(['2L milk'])
+    const { changed } = await q.markListItems(l.id, ['  ', '2L milk please'], true)
+    expect(changed.map((d) => d.content)).toEqual(['2L milk'])
   })
 
   it('marks nothing when no needle matches anything', async () => {
     const l = await q.findOrCreateList('shopping')
     await q.addListItems(l.id, ['eggs'])
-    expect(await q.markListItems(l.id, ['bacon'], true)).toEqual([])
+    expect(await q.markListItems(l.id, ['bacon'], true)).toEqual({ changed: [], already: [] })
+  })
+
+  it('adds a thing still to get only once, whoever asks and however it is worded', async () => {
+    const l = await q.findOrCreateList('shopping')
+    const first = await q.addListItems(l.id, ['Milk', 'eggs', 'the eggs'])
+    expect(first.map((r) => [r.content, r.fresh])).toEqual([['Milk', true], ['eggs', true]])
+    const again = await q.addListItems(l.id, ['milk.', 'Egg', '2L milk'])
+    expect(again.map((r) => [r.content, r.fresh])).toEqual([['Milk', false], ['eggs', false], ['2L milk', true]])
+    expect(again[0].id).toBe(first[0].id)
+    expect((await q.addListItems(l.id, ['MILK'])).map((r) => [r.id, r.fresh])).toEqual([[first[0].id, false]])
+    expect((await q.listContents(l.id)).map((i) => i.content)).toEqual(['Milk', 'eggs', '2L milk'])
+  })
+
+  it('ticks an item once when two people tick it at the same moment, and tells the other it was done', async () => {
+    const l = await q.findOrCreateList('shopping')
+    await q.addListItems(l.id, ['milk'])
+    const [a, b] = await Promise.all([q.markListItems(l.id, ['milk'], true), q.markListItems(l.id, ['milk'], true)])
+    expect([...a.changed, ...b.changed].map((r) => r.content)).toEqual(['milk'])
+    expect([...a.already, ...b.already].map((r) => r.content)).toEqual(['milk'])
+  })
+
+  it('adds again a thing already ticked off, since it is needed again', async () => {
+    const l = await q.findOrCreateList('shopping')
+    await q.addListItems(l.id, ['milk'])
+    await q.markListItems(l.id, ['milk'], true)
+    const [row] = await q.addListItems(l.id, ['milk'])
+    expect(row.fresh).toBe(true)
+    expect((await q.listContents(l.id)).map((i) => [i.content, i.done])).toEqual([['milk', false], ['milk', true]])
+  })
+
+  it('takes an entry that is all filler as written, and drops a blank one', async () => {
+    const l = await q.findOrCreateList('shopping')
+    const rows = await q.addListItems(l.id, ['A', ' a ', '  '])
+    expect(rows.map((r) => r.content)).toEqual(['A'])
+    expect(await q.listContents(l.id)).toHaveLength(1)
   })
 
   it('clears only ticked items by default', async () => {

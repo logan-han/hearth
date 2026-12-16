@@ -8,7 +8,7 @@ import {
   type Goal, type GoalStep, type GoalUpdate, type Routine,
 } from './schema'
 import { encrypt, decrypt, randomToken, hashToken, mintMcpKey, mcpKeyHolder } from '../crypto'
-import { rankSimilar, findCorrected, DUPLICATE } from '../memory-match'
+import { rankSimilar, findCorrected, itemKey, DUPLICATE } from '../memory-match'
 import type { Provider } from '../oauth/providers'
 
 /* ---------------------------------------------------------------- members */
@@ -262,11 +262,56 @@ export async function updateFamilyEvent(
 
 /* --------------------------------------------------------------- memories */
 
-/** Store a fact; when it corrects an older one, that one is superseded in the same step. */
-export async function addMemory(content: string, createdBy?: number | null, replaces?: number | null) {
+/** Store a fact. */
+export async function addMemory(content: string, createdBy?: number | null): Promise<Memory> {
   const [row] = await db().insert(memories).values({ content, createdBy: createdBy ?? null }).returning()
-  if (replaces) await deleteMemory(replaces, row.id)
   return row
+}
+
+/**
+ * Store a correction and retire the fact it replaces, but only while that fact
+ * is still Known: every member's client files and corrects the same facts, so
+ * the one a caller read may have been corrected or forgotten since. The old
+ * row is claimed before the new one is written, so two corrections of one fact
+ * cannot both stand; the one that finds it already gone stores nothing and
+ * gets undefined.
+ */
+export async function replaceMemory(content: string, createdBy: number | null, replaces: number): Promise<Memory | undefined> {
+  const [claimed] = await db()
+    .update(memories)
+    .set({ invalidatedAt: new Date() })
+    .where(and(eq(memories.id, replaces), isNull(memories.invalidatedAt)))
+    .returning()
+  if (!claimed) return undefined
+  let row: Memory
+  try {
+    ;[row] = await db().insert(memories).values({ content, createdBy }).returning()
+  } catch (err) {
+    // Put the old fact back rather than leave the household with neither.
+    await db().update(memories).set({ invalidatedAt: null }).where(eq(memories.id, replaces))
+    throw err
+  }
+  await db().update(memories).set({ supersededBy: row.id }).where(eq(memories.id, replaces))
+  return row
+}
+
+/** How many corrections deep memoryFate follows a fact before giving up on finding what stands now. */
+const MAX_CORRECTIONS = 50
+
+/**
+ * A fact by id, Known or not, and the Known fact standing in its place now if
+ * corrections took it there: what a caller holding an old id is shown instead
+ * of a second answer to a question already settled.
+ */
+export async function memoryFate(id: number): Promise<{ row: Memory; current?: Memory } | undefined> {
+  const byId = async (n: number) => (await db().select().from(memories).where(eq(memories.id, n)).limit(1))[0]
+  const row = await byId(id)
+  if (!row) return undefined
+  let at: Memory | undefined = row
+  for (let hops = 0; at && at.invalidatedAt && at.supersededBy && hops < MAX_CORRECTIONS; hops++) {
+    at = await byId(at.supersededBy)
+  }
+  return at && at !== row && !at.invalidatedAt ? { row, current: at } : { row }
 }
 
 /**
@@ -289,10 +334,10 @@ export async function listMemories(limit = 100, contains?: string) {
  * Forgetting is soft: the row is marked rather than removed, so "what did we
  * think before" survives and a wrong correction can be undone by hand.
  */
-export async function deleteMemory(id: number, supersededBy?: number | null) {
+export async function deleteMemory(id: number) {
   const [row] = await db()
     .update(memories)
-    .set({ invalidatedAt: new Date(), supersededBy: supersededBy ?? null })
+    .set({ invalidatedAt: new Date() })
     .where(and(eq(memories.id, id), isNull(memories.invalidatedAt)))
     .returning()
   return row
@@ -364,13 +409,16 @@ export async function answerQuestion(
   const known = rankSimilar(fact, current)[0]
   const duplicate = known && known.score >= DUPLICATE ? known.row : undefined
   const corrected = duplicate ? undefined : findCorrected(fact, current)
-  const memory = duplicate ?? (await addMemory(fact, createdBy ?? null, corrected?.id ?? null))
+  // The family's answer stands even when another correction got to the old
+  // fact first: it is filed as it is, beside whatever that one left.
+  const replacement = corrected ? await replaceMemory(fact, createdBy ?? null, corrected.id) : undefined
+  const memory = duplicate ?? replacement ?? (await addMemory(fact, createdBy ?? null))
   const [question] = await db()
     .update(memoryQuestions)
     .set({ memoryId: memory.id })
     .where(eq(memoryQuestions.id, id))
     .returning()
-  return { question, memory, ...(corrected ? { replaced: corrected.id } : {}) }
+  return { question, memory, ...(replacement && corrected ? { replaced: corrected.id } : {}) }
 }
 
 /* ------------------------------------------------------------------ goals */
@@ -618,12 +666,37 @@ export async function allLists(): Promise<{ name: string; open: number }[]> {
   return [...counts].map(([name, open]) => ({ name, open })).sort((a, b) => a.name.localeCompare(b.name))
 }
 
-export async function addListItems(listId: number, contents: string[], addedBy?: number | null) {
-  if (contents.length === 0) return []
-  return db()
-    .insert(listItems)
-    .values(contents.map((content) => ({ listId, content: content.trim(), addedBy: addedBy ?? null })))
-    .returning()
+/** A list row as an add left it: `fresh` if the add put it there, not if it was already there to get. */
+export type AddedItem = ListItem & { fresh: boolean }
+
+/**
+ * Add to a list whatever is not on it already. Every member's client and Home
+ * write to the same lists, often from a read that is out of date by then, so
+ * a thing still to get is not added a second time: its row comes back as it
+ * is (see itemKey for what counts as the same thing). One row comes back for
+ * each distinct thing asked for, in the order asked. Two adds in the same
+ * instant can still both land; at a household's pace that is left to a tidy.
+ */
+export async function addListItems(listId: number, contents: string[], addedBy?: number | null): Promise<AddedItem[]> {
+  const wanted = new Map<string, string>()
+  for (const raw of contents) {
+    const content = raw.trim()
+    if (content && !wanted.has(itemKey(content))) wanted.set(itemKey(content), content)
+  }
+  if (wanted.size === 0) return []
+  const open = new Map((await listContents(listId)).filter((i) => !i.done).map((i) => [itemKey(i.content), i]))
+  const fresh = [...wanted].filter(([key]) => !open.has(key)).map(([, content]) => content)
+  const inserted = fresh.length
+    ? await db()
+        .insert(listItems)
+        .values(fresh.map((content) => ({ listId, content, addedBy: addedBy ?? null })))
+        .returning()
+    : []
+  const added = new Map(inserted.map((row) => [itemKey(row.content), row]))
+  return [...wanted.keys()].map((key) => {
+    const row = added.get(key)
+    return row ? { ...row, fresh: true } : { ...open.get(key)!, fresh: false }
+  })
 }
 
 export async function listContents(listId: number): Promise<ListItem[]> {
@@ -634,15 +707,35 @@ export async function listContents(listId: number): Promise<ListItem[]> {
     .orderBy(asc(listItems.done), asc(listItems.id))
 }
 
-/** Match items by substring, so "milk" ticks off "2L milk". */
-export async function markListItems(listId: number, needles: string[], done: boolean) {
-  const matched = matchedIds(await listContents(listId), needles)
-  if (matched.length === 0) return []
-  return db()
-    .update(listItems)
-    .set({ done })
-    .where(and(eq(listItems.listId, listId), inArray(listItems.id, matched)))
-    .returning()
+/**
+ * Tick items off by name, or put them back, matching on substring so "milk"
+ * ticks off "2L milk". Only an item the change would change is looked at:
+ * ticking off looks among what is still to get, putting back among what is
+ * ticked, so "milk" finds this week's "2L milk" rather than last week's ticked
+ * "milk". A name whose item is already as asked, because another member's
+ * client got there first, comes back in `already`, as does one changed by
+ * someone else between this read and this write: the caller says so rather
+ * than claim the change.
+ */
+export async function markListItems(
+  listId: number,
+  needles: string[],
+  done: boolean,
+): Promise<{ changed: ListItem[]; already: ListItem[] }> {
+  const rows = await listContents(listId)
+  const toChange = rows.filter((r) => r.done !== done)
+  const matched = matchedIds(toChange, needles)
+  const unmatched = needles.filter((n) => matchedIds(toChange, [n]).length === 0)
+  const asAsked = new Set(matchedIds(rows.filter((r) => r.done === done), unmatched))
+  const changed = matched.length
+    ? await db()
+        .update(listItems)
+        .set({ done })
+        .where(and(eq(listItems.listId, listId), inArray(listItems.id, matched), eq(listItems.done, !done)))
+        .returning()
+    : []
+  for (const id of matched) if (!changed.some((c) => c.id === id)) asAsked.add(id)
+  return { changed, already: rows.filter((r) => asAsked.has(r.id)) }
 }
 
 /**

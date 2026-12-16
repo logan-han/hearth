@@ -126,6 +126,17 @@ export function findCorrected<T extends { content: string }>(fact: string, rows:
     .sort((a, b) => b.score - a.score)[0]?.row
 }
 
+/**
+ * What a list entry names, for telling the same thing asked for twice: its
+ * words once case, punctuation, filler and plural endings are set aside, so
+ * "Eggs" is "eggs" and "the milk" is "milk", but "2L milk" is not "milk". An
+ * entry with no such words is taken as written.
+ */
+export function itemKey(entry: string): string {
+  const words = [...tokens(entry)].sort()
+  return words.length ? words.join(' ') : entry.trim().toLowerCase().replace(/\s+/g, ' ')
+}
+
 export function rankSimilar<T extends { content: string }>(
   candidate: string,
   rows: readonly T[],

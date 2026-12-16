@@ -636,11 +636,56 @@ describe('memory tools', () => {
     expect(String(all.note)).toContain('contains')
   })
 
-  it('files a correction that differs only by a "not", and points at the fact it contradicts', async () => {
+  it('retires the fact a correction contradicts by a "not" or a number, even without its id, and says which', async () => {
     const old = await call(memoryTools(ctx), 'remember', { fact: 'Ada is allergic to peanuts' })
     const fresh = await call(memoryTools(ctx), 'remember', { fact: 'Ada is not allergic to peanuts' })
-    expect(fresh.stored).toBe('Ada is not allergic to peanuts')
-    expect(fresh.possibly_overlapping).toEqual([{ id: old.id, fact: 'Ada is allergic to peanuts' }])
+    expect(fresh).toMatchObject({ stored: 'Ada is not allergic to peanuts', replaced: old.id, replaced_fact: 'Ada is allergic to peanuts' })
+    expect(fresh.possibly_overlapping).toBeUndefined()
+    const size = await call(memoryTools(ctx), 'remember', { fact: 'Ada wears size 7 shoes' })
+    expect((await call(memoryTools(ctx), 'remember', { fact: 'Ada wears size 8 shoes' })).replaced).toBe(size.id)
+    const left = (await call(memoryTools(ctx), 'recall', {})).memories as { fact: string }[]
+    expect(left.map((m) => m.fact)).toEqual(['Ada wears size 8 shoes', 'Ada is not allergic to peanuts'])
+  })
+
+  it("refuses a correction of a fact someone else has corrected since, and shows the fact as it stands", async () => {
+    const old = await call(memoryTools(ctx), 'remember', { fact: 'bin night is Tuesday' })
+    const first = await call(memoryTools(ctx), 'remember', { fact: 'bin night is Monday', replaces: old.id })
+    const late = await call(memoryTools(ctx), 'remember', { fact: 'bin night is Wednesday', replaces: old.id })
+    expect(late).toMatchObject({
+      stored: false,
+      changed_since_read: { was: { id: old.id, fact: 'bin night is Tuesday' }, now: { id: first.id, fact: 'bin night is Monday' } },
+    })
+    expect(String(late.note)).toContain(`replaces: ${first.id}`)
+    const left = (await call(memoryTools(ctx), 'recall', {})).memories as { fact: string }[]
+    expect(left.map((m) => m.fact)).toEqual(['bin night is Monday'])
+  })
+
+  it('refuses a correction of a fact forgotten since, and of one that was never there', async () => {
+    const old = await call(memoryTools(ctx), 'remember', { fact: 'swimming is on Fridays' })
+    await call(memoryTools(ctx), 'forget', { id: old.id })
+    const late = await call(memoryTools(ctx), 'remember', { fact: 'swimming is on Saturdays', replaces: old.id })
+    expect(late).toMatchObject({ stored: false, changed_since_read: { now: null } })
+    expect(String(late.note)).toContain('without replaces')
+    expect((await call(memoryTools(ctx), 'remember', { fact: 'x', replaces: 999 })).error).toContain('no fact 999')
+    expect((await call(memoryTools(ctx), 'recall', {})).memories).toEqual([])
+  })
+
+  it('forgets a fact once, and says what happened to one already forgotten or corrected', async () => {
+    const old = await call(memoryTools(ctx), 'remember', { fact: 'bin night is Tuesday' })
+    expect(await call(memoryTools(ctx), 'forget', { id: old.id })).toEqual({ forgotten: old.id, fact: 'bin night is Tuesday' })
+    expect(await call(memoryTools(ctx), 'forget', { id: old.id })).toEqual({ skipped: true, already_forgotten: old.id })
+
+    const was = await call(memoryTools(ctx), 'remember', { fact: 'Ada wears size 7 shoes' })
+    const now = await call(memoryTools(ctx), 'remember', { fact: 'Ada wears size 8 shoes', replaces: was.id })
+    expect(await call(memoryTools(ctx), 'forget', { id: was.id })).toMatchObject({
+      skipped: true,
+      already_replaced_by: { id: now.id, fact: 'Ada wears size 8 shoes' },
+    })
+    expect((await call(memoryTools(ctx), 'forget', { id: 999 })).error).toContain('no fact 999')
+  })
+
+  it('says when the facts were read', async () => {
+    expect(String((await call(memoryTools(ctx), 'recall', {})).as_of)).toMatch(/\d{4}/)
   })
 
   it('turns away a fact that is already known, reworded', async () => {

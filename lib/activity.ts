@@ -42,7 +42,7 @@ const LINES: Record<string, (input: Fields, result: Fields) => string> = {
   remove_from_list: (i, r) => `removed ${several(r.removed) || 'items'} from the ${text(r.list) || listName(i.list)} list`,
   clear_list: (i, r) => `cleared ${text(r.cleared) || 'the ticked'} item(s) from the ${text(r.list) || listName(i.list)} list`,
   remember: (i) => `remembered ${quoted(i.fact)}`,
-  forget: (i) => `forgot fact ${text(i.id)}`,
+  forget: (i, r) => (r.fact ? `forgot ${quoted(r.fact)}` : `forgot fact ${text(i.id)}`),
   unsure: (i) => `asked the family ${quoted(i.question)}`,
   answer_question: (i, r) => (r.kept ? `kept ${quoted(r.kept)}` : `settled question ${text(i.id)}`),
   create_calendar_event: (i) => `added ${quoted(i.title)} to a personal calendar`,

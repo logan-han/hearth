@@ -25,6 +25,12 @@ account; this is what to keep in mind while changing code.
 - **What is whose.** Personal calendars, goals and activity are per member; never read
   another member's. The family calendar, lists, facts, proposals and routines are
   household-wide.
+- **Lists and facts are the family's shared memory,** written by every member's agent and
+  by Home, often from a read that is out of date by then. A write to them settles on one
+  state and says what it found instead of adding a second answer (no second copy of an
+  item still to get, no correction of a fact someone has already corrected), and a list
+  write hands back the list as it stands. `INSTRUCTIONS` and `context()` in `lib/mcp.ts`
+  tell agents to keep household facts and lists here, not in their own memory.
 - **The morning brief and money snapshot** are on-demand MCP reads (`morning_brief`,
   `money_snapshot` in `lib/tools/brief.ts`, gathered in `lib/brief.ts`), not scheduled posts.
 - **No mail.** Hearth reads and sends none, for Gmail or Outlook: members' clients reach
