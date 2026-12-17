@@ -47,8 +47,9 @@ describe('the health probe', () => {
     process.env.OPENWEATHER_API_KEY = 'good-key'
     fetchMock.mockImplementation(async (u: unknown) => {
       const url = String(u)
-      if (url.includes('pocketsmith.com')) return { ok: false, status: 401, text: async () => 'Not Authorized' }
-      if (url.includes('openweathermap')) return { ok: true, status: 200, json: async () => [{ name: 'Melbourne', lat: 1, lon: 2 }], text: async () => '' }
+      const host = new URL(url).hostname
+      if (host === 'api.pocketsmith.com') return { ok: false, status: 401, text: async () => 'Not Authorized' }
+      if (host === 'api.openweathermap.org') return { ok: true, status: 200, json: async () => [{ name: 'Melbourne', lat: 1, lon: 2 }], text: async () => '' }
       throw new Error(`unexpected probe: ${url}`)
     })
 
@@ -70,9 +71,10 @@ describe('the health probe', () => {
     process.env.JIRA_API_TOKEN = 'jira-token'
     fetchMock.mockImplementation(async (u: unknown) => {
       const url = String(u)
-      if (url.includes('pocketsmith.com')) return { ok: true, status: 200, json: async () => ({ id: 42 }), text: async () => '' }
-      if (url.includes('notion.com')) return { ok: true, status: 200, json: async () => ({ results: [] }), text: async () => '' }
-      if (url.includes('atlassian.net')) return { ok: false, status: 401, json: async () => ({}), text: async () => 'Unauthorized' }
+      const host = new URL(url).hostname
+      if (host === 'api.pocketsmith.com') return { ok: true, status: 200, json: async () => ({ id: 42 }), text: async () => '' }
+      if (host === 'api.notion.com') return { ok: true, status: 200, json: async () => ({ results: [] }), text: async () => '' }
+      if (host === 'example.atlassian.net') return { ok: false, status: 401, json: async () => ({}), text: async () => 'Unauthorized' }
       throw new Error(`unexpected probe: ${url}`)
     })
 
